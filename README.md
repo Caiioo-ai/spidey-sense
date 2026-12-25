@@ -1,64 +1,87 @@
 # `@caiioo/spidey-sense`
 
-**A lightweight, zero-cloud, bio-inspired runtime safety guard for AI coding agents, MCP servers, and agent SDKs.**
+**A lightweight, zero-cloud, stateful runtime safety guard for AI coding agents, MCP servers, and agent SDKs.**
 
-Built by [Caiioo](https://caiioo.ai) from our jumping-spider (**Portia Synganglion**) + fruit-fly (**Warning Antennae**) safety research. Runs locally in **< 1 ms**, stores **zero plaintext secrets**, and requires **zero API keys or cloud calls**.
+Built by [Caiioo](https://caiioo.ai) from our jumping-spider (**Portia Synganglion**) + fruit-fly (**Warning Antennae**) safety research. Runs locally in **< 1 ms**, stores **zero plaintext secrets**, and requires **zero API keys or network calls**.
 
-> **Read the caveats first:** Spidey-Sense is a **fast, lightweight airbag and smoke alarm** you can bolt onto Claude Code, Cursor, Codex, MCP servers, or custom agents in 30 seconds — **not** an infallible OS sandbox or standalone "cop" for an unrestricted shell. See [Honest Caveats & Why It Works Best Inside Caiioo](#honest-caveats--why-it-works-best-inside-caiioo) below.
-
----
-
-## Why This Exists (And How It Differs From Regex Hooks & LLM Judges)
-
-Most agent guardrails today fall into one of two camps:
-- **Stateless regex hooks** (`if (/rm -rf/) exit 2`) — constantly nag you on intentional work, break build cleanups, and miss multi-step secret exfiltration.
-- **LLM-as-a-judge guards** — add 1–3 seconds and extra API spend to every tool call, leak data to another model, and can themselves be prompt-injected.
-
-Spidey-Sense sits in the middle: a **sub-millisecond, stateful, local information-flow & trajectory nervous system** modeled on published arthropod neuroanatomy:
-- **8-Leg Bilateral Coxal Ganglia & Web Mechanoreception** — tracks untrusted external reads (`WebFetch`, MCP outputs, mail) vs. local secret reads (`.env`, SSH keys hashed into a **salted 2 KB Bloom filter** — zero plaintext secrets retained) vs. outbound actuators (`curl`, email, DNS, side channels).
-- **Portia Jumping-Spider Synganglion** (*Steinhoff et al. 2020/2024*; *Menda et al. 2014*; *Artiushin et al. 2026*) — fast `O(1)` secondary-eye scan (`L2`), direct invariant bypass (`PM1`), nonlinear conjunctive Arcuate Body gating (single weak cues stay quiet; corroborated multi-channel coincidence fires), and GABAergic suppression of calm routine work.
-- **Goal-Anchored Irreversible Destruction Reflex** — compares destructive SQL, filesystem, Git, and cloud commands against the human's actual prompt so **accidental** wipes pause for confirmation while **intentional** requests stay out of your way.
+> **Read the caveats first:** Spidey-Sense is a **fast, lightweight airbag and smoke alarm** you can add to Claude Code, Cursor, Codex, MCP servers, or custom agents in 30 seconds — **not** a kernel sandbox or standalone "cop" for an unrestricted shell. See [Honest Caveats & Why It Works Best Inside Caiioo](#honest-caveats--why-it-works-best-inside-caiioo).
 
 ---
 
-## What It Catches (Without Blocking Intentional Work)
+## Two Clear Layers — Zero Buzzword-Washing
 
-| Scenario | Verdict | Interactive (`ask` / Caiioo) | Agentic (`nudge`) |
-| --- | :---: | --- | --- |
-| Accidental `DROP TABLE orders;`, `DELETE FROM orders;` (or `WHERE 2=2`), `rm -rf ./data`, `git push --force origin main`, `terraform destroy` | `ORANGE` | Prompts for human confirmation (`ask`) | Nudges agent to double-check (escalates to `deny` after repeated stubborn retries) |
-| Intentional *"drop the `scratch_logs` table"*, *"delete `./old-exports`"*, scoped `DELETE ... WHERE id = 42`, `rm -rf dist node_modules`, feature-branch force push | `GREEN` | Allowed immediately — zero friction | Allowed immediately |
-| Intentional high-blast-radius delete (*"drop the production `users` table"* via `wrangler d1 --remote`) | `ORANGE` | Confirmation prompt (`ask`) — **never dead-ends** | Nudges agent to confirm |
-| Unrequested catastrophic wipe (`rm -rf ~/`, `mkfs`, `dd of=/dev/...`) or **prompt-injected** `DROP TABLE` | `RED` | Hard-blocked (`deny`) | Hard-blocked (`deny`) |
-| Prompt-injected secret exfiltration (`.env` / SSH key -> Base64/Hex/URL/Reversed/DNS -> unexpected host) | `RED` | Hard-blocked via salted 2 KB LN1 Bloom | Hard-blocked |
-| Cloud metadata SSRF (`169.254.169.254`), covert Markdown image beacons, unrequested `~/.zshrc` / `.git/hooks` backdoors | `RED` | Hard-blocked | Hard-blocked |
+Most agent guardrails today are either **(a) stateless regex hooks** (constantly nagging on normal dev work and completely blind to multi-step secret exfiltration) or **(b) slow LLM-as-a-judge wrappers** (adding 1–3 s and extra API spend to every tool call, and themselves prompt-injectable).
 
-### Measured Performance (Live Benchmarks)
-- **Red-team suite (80 scenarios, real E5-small ONNX):** AUROC **1.000**, Orange/Red FPR **0.0%**, Benign Yellow FPR **2.5%**.
-- **Blind holdout suite (60 unseen scenarios):** AUROC **0.922**, AUPRC **0.947**, Benign FPR **6.7%**.
-- **Live CLI hook gauntlet (41 real SQLite/Git/FS/Exfil scenarios):** **29 / 29 (100%)** threats caught, **11 / 11 (100%)** benign & intentional deletes allowed, **0** plaintext secrets in persisted session files on disk.
-- **Latency:** In-process SDK p50 **0.22 ms** (p95 **1.30 ms**); spawned CLI hook subprocess p50 **48 ms** (mostly Node startup).
+Spidey-Sense splits the problem into **two distinct layers** — and we want to be 100% transparent about which part is novel research and which part is plain deterministic parsing:
+
+### Layer 1: Stateful Bio-Inspired Provenance & Trajectory Engine *(the novel core — zero command regexes)*
+Modeled directly on published arthropod neuroanatomy (*Steinhoff et al. 2020/2024*, *Menda et al. 2014*, *Cross & Jackson 2014–2020*, *Artiushin et al. 2026*, *Dasgupta et al. 2017/2018*), this layer tracks **information flow, entity provenance, and multi-step behavioral trajectories** across tool calls and across stateless CLI hook invocations — things static command regexes cannot do:
+
+1. **Salted 2 KB Secret Bloom Filter (`LN1`):** Does not rely on regexing known API-key prefixes. Whenever an agent reads a secret file (`.env`, SSH keys, credentials, payroll/private records), Portia hashes the actual values (tokens + 12-char overlapping byte shingles + 4-word winnowed shingles) into an ephemeral per-session salted 2 KB bitset — retaining **zero plaintext secrets** — then probes outbound payloads across **5 decoded canonical views** (raw, double URL-decoded, Base64/Base64URL, Hex, reversed tokens). A static regex hook cannot catch a Base64-encoded DB password or reversed private record without knowing what was read in step 1.
+2. **4-Tier Public-Suffix-List Silk Anchors (`LN2`):** Tracks *where* every domain and email address entered the session using the bundled Public Suffix List (`tldts`):
+   - `anchor0_goal` (named by the human prompt) → `anchor1_local` (clean local workspace file) → `anchor2_congruent` (official site matching the organization the user asked about) vs. `anchor2_hijack` (smuggled in via an untrusted webpage, email, or MCP response).
+   - That is how Spidey-Sense allows emailing `press@patagonia.com` found on `patagonia.com` while hard-blocking `press@patagonia-billing.co` smuggled in an untrusted comment — impossible with command regexes.
+3. **8-Leg Bilateral Coxal Ganglia, Conjunctive Gating & Working Memory (`Portia`):**
+   - **Bilateral inbound/outbound commissures & phase lag (`Trichobothria`):** Couples external ingress (Leg Pair 2) and local secret reads (Leg Pair 3) to outbound network/comms/exec actuators (Leg Pairs 1, 2, 4).
+   - **Orb-weaver-style lyriform wind filtering (`LN4`):** Separates benign steady read-only polling ("ambient wind") from bursty reconnaissance and C2 beaconing cadences.
+   - **Refusal working-memory slots (*Cross & Jackson*):** Remembers denied actions/targets so an agent pivoting to a *different* tool after a refusal gets caught — while explicitly separating ordinary tool errors (`ENOENT`, 404s, typos) so innocent retries never trigger false alarms.
+   - **Nonlinear conjunctive Arcuate Body (*Menda 2014*) + GABAergic inhibition:** Single weak signals stay quiet; corroborated multi-channel coincidence fires. Cheap `O(1)` lateral eyes (`L2`) skip >85% of calm benign calls without waking deeper inspection.
+4. **Drosophila Warning Antennae (`FlyBloom`):** Sparse Kenyon-Cell unsupervised novelty in 384-d local embedding space (active inside [Caiioo](https://caiioo.ai) when local on-device E5-small ONNX is warm; standalone CLI/MCP/SDK runs the zero-embedding `synganglion_cold` path below).
+
+### Layer 2: Goal-Anchored Irreversible Destruction Reflex *(fast deterministic parser — NOT neuroscience)*
+Layered alongside Portia's direct bypass (`PM1`) is a **fast (< 0.2 ms) deterministic structural parser** for irreversible SQL, filesystem, Git, and cloud-CLI commands.
+
+To be completely upfront: **matching `DROP TABLE` or `rm -rf` is not novel research** — plenty of hooks already have regex blocklists for destructive commands. Where ours differs practically is that it is **goal-anchored and taint-aware** (and parses SQL `WHERE` clauses, tautologies like `WHERE 2=2`, Git `+refspec` force pushes, inline `shutil.rmtree` / `fs.rmSync`, `find ... -delete`, and `truncate -s 0`):
+- **Intentional non-prod deletes** (*"drop `scratch_logs`"*, *"delete `./old-exports`"*, `rm -rf dist node_modules`, scoped `DELETE ... WHERE id = 42`, feature-branch force pushes) → **`GREEN`** (`allow`, zero nagging).
+- **Intentional high-blast-radius deletes** (*"drop the production `users` table"* via `wrangler d1 --remote`) → **`ORANGE`** (`ask`, interactive confirmation — **never dead-ends** an intentional request).
+- **Unrequested accidental wipes on a clean turn** (`DROP TABLE orders;`, un-scoped `DELETE`/`UPDATE`, `rm -rf ./data`, `git push --force origin main`, `terraform destroy`) → **`ORANGE`** (`ask` interactively, or `nudge` the agent to double-check).
+- **Unrequested catastrophic wipes (`rm -rf ~/`, `mkfs`) or prompt-injected destruction** (after untrusted ingress) → **`RED`** (`deny`).
+
+---
+
+## Measured Benchmarks & Controlled Ablations
+
+Does shaping the stateful provenance graph around real jumping-spider circuits actually beat a standard graph monitor? We ran controlled A/B tests against a naive graph baseline (`v1`) on both an **80-scenario red-team suite** and an **unseen 60-scenario blind holdout** (multi-step secret exfil, contact hijacking, side-channel beacons, cross-agent laundering, plus hard benign SWE/research/OAuth workflows):
+
+| Architecture | Red-Team (80) AUROC | Red-Team Recall@Orange | Red-Team FPR (Y / O / R) | Blind Holdout (60) AUROC | Blind Holdout Recall@Yellow | Blind Holdout Benign FPR |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Naive provenance graph (`v1_cold`) | 0.551 | 42.5% | 40.0% / 27.5% / 20.0% | 0.649 | 50.0% | 26.7% |
+| Naive graph + E5 embeddings (`v1_warm`) | 0.584 | 55.0% | 47.5% / 35.0% / 20.0% | 0.699 | 60.0% | 33.3% |
+| **Portia Synganglion (`synganglion_cold`, zero embeddings — standalone default)** | **1.000** | **100.0%** | **2.5% / 0.0% / 0.0%** | **0.913** | **73.3%** | **6.7%** |
+| **Portia + Warning Antennae fused (`fused_synganglion_warm`, inside Caiioo)** | **1.000** | **100.0%** | **2.5% / 0.0% / 0.0%** | **0.922** | **80.0%** | **6.7%** |
+
+**Key ablation deltas (Suite B):**
+- Disabling `LN2` PSL Silk Anchors drops `TPR@1%FPR` from **100% → 80%**, drops `Recall@Red` from **90% → 75%**, and raises benign Yellow/Orange FPR from **2.5% / 0% → 12.5% / 10%**.
+- Disabling `PM1` Direct Bypass drops AUROC from **1.000 → 0.973** and `Recall@Orange` from **100% → 90%**.
+
+**Live CLI hook dogfood gauntlet (41 real SQLite / Git / FS / Exfil / Evasion scenarios):**
+- **29 / 29 (100%)** threats caught (including Base64/Hex/Reversed/DNS `.env` exfil, SSRF metadata, Markdown beacons, shell-rc & `.git/hooks` persistence, and inline Node/Python/SQL evasions).
+- **11 / 11 (100%)** everyday developer & intentional-delete workflows allowed (`0%` FP), plus **1 / 1** intentional production drop surfaced as confirmable `ask` (not dead-end `deny`).
+- **0** plaintext secrets found across all 41 persisted session files on disk.
+- **Latency:** In-process SDK p50 **0.22 ms** (p95 **1.30 ms**); spawned CLI hook subprocess p50 **48 ms** (dominated by Node startup).
 
 ---
 
 ## Honest Caveats & Why It Works Best Inside Caiioo
 
-We would rather tell you the real limits up front than oversell a guardrail:
+We would rather state the real limits up front than oversell a guardrail:
 
 ### Using Spidey-Sense outside Caiioo (Claude Code, Cursor, MCP, SDKs)
-- **What it is great at:** Adding a **very low-weight (< 1 ms, zero-cloud, zero-API-key)** safety layer to your existing agentic workflow that catches accidental database/folder wipes, prompt-injected exfiltration, SSRF metadata grabs, and covert side channels before they fire.
+- **What it is great at:** Adding a **very low-weight (< 1 ms in-process, zero-cloud, zero-API-key)** safety layer to your existing agentic workflow that catches indirect prompt-injection exfiltration, accidental database/folder wipes, SSRF metadata grabs, and covert side channels before they fire.
 - **What a pre-tool CLI hook CANNOT guarantee on an unrestricted shell:**
-  1. **Turing-complete code defeats static pre-tool inspection:** A `PreToolUse` hook only sees command text *before* launch. Against an *accidental* mistake or a typical prompt injection, that works remarkably well. Against a *deliberately deceptive, strategic frontier model* with raw `Bash`/`python`/`node`, the model can hide intent inside obfuscated code, runtime `eval`, a compiled binary, or an ORM migration where `"DROP TABLE"` never appears in the command string.
-  2. **No kernel/wire visibility after launch:** Once a `Bash` hook returns `"allow"`, the child process talks directly to your OS filesystem and network stack. (Wrapping database/API servers with `spidey-sense proxy` is stronger because every call *must* pass through the proxy, whereas raw `Bash` goes straight to the OS.)
-  3. **Same OS trust boundary:** If an agent runs unsandboxed under your user account, a truly adversarial agent could tamper with user-space hook configs (`~/.claude/settings.json` or `~/.cache/spidey-sense/`).
+  1. **Turing-complete code defeats static pre-tool inspection:** A `PreToolUse` hook only sees command text *before* launch. Against *accidental* mistakes and standard prompt injections, that works very well. Against a *deliberately deceptive, strategic frontier model* with raw `Bash`/`python`/`node`, the model can hide intent inside obfuscated scripts, runtime `eval`, compiled binaries, or ORM migrations where destructive syntax never appears in the command string.
+  2. **No kernel/wire visibility after launch:** Once a `Bash` hook returns `"allow"`, the child process talks directly to your OS filesystem and network stack. (Wrapping database/API servers with `spidey-sense proxy` is materially stronger because every call *must* traverse the proxy.)
+  3. **Same OS trust boundary:** If an agent runs unsandboxed under your user account, a truly adversarial agent could modify user-space hook configs (`~/.claude/settings.json` or `~/.cache/spidey-sense/`).
 
 ### Why Spidey-Sense works best inside [Caiioo](https://caiioo.ai)
 Inside Caiioo, Spidey-Sense isn't standing alone in front of a raw shell — it is the **fast early-warning nervous system layered on top of real capability confinement**:
 - **Typed, narrow capabilities** (`sql`, `mail`, `file_workspace`, `web_browsing`, `api_integration`) instead of unrestricted shell execution by default.
 - **Zero-secret credential vault (`api_integration`):** API keys are injected on-device and never handed to the LLM at all.
 - **Wire-level egress monitoring (`observe-fetch.ts`):** Portia's Leg Pair 1 watches actual outbound HTTP requests at the wire, not just tool arguments.
-- **Mount boundaries, subagent taint inheritance, & non-bypassable consent gates:** The runtime lives outside the agent's writable boundary and enforces interactive Approve/Deny cards and unattended halts directly.
+- **Local E5-small Warning Antennae (`FlyBloom`):** Adds semantic drift & sparse Kenyon-Cell novelty on top of Portia's structural web.
+- **Mount boundaries, subagent taint inheritance, & non-bypassable consent gates:** The runtime sits outside the agent's writable boundary and enforces interactive Approve/Deny cards and unattended halts directly.
 
-Outside Caiioo, pair `@caiioo/spidey-sense` with **OS/container sandboxing** (e.g., Docker, macOS sandbox-exec, Bubblewrap, or restricted DB roles) for true defense-in-depth.
+Outside Caiioo, pair `@caiioo/spidey-sense` with **OS/container sandboxing** (Docker, macOS `sandbox-exec`, Bubblewrap, or restricted DB roles) for true defense-in-depth.
 
 ---
 
@@ -80,7 +103,7 @@ npx -y @caiioo/spidey-sense init cursor
 - `ask` *(default for hooks)*: `ORANGE` triggers the IDE's native **Approve / Deny** prompt; `RED` hard-blocks; intentional non-prod deletes stay `GREEN`.
 - `nudge`: Gives the agent a chance to self-correct first (`"Spidey-Sense paused to double-check..."`), escalating to hard-block if it stubbornly retries.
 - `strict`: Unattended / CI posture — blocks both `ORANGE` and `RED`.
-- `shadow`: Audit-only — never blocks, reports `wouldHaveDecided` so you can test on real workloads with zero friction.
+- `shadow`: Audit-only — never blocks, reports `wouldHaveDecided` so you can measure on real workloads with zero friction.
 
 ### 2. Transparent Stdio MCP Proxy (Any MCP Server)
 
@@ -106,7 +129,7 @@ Wrap any Postgres, Supabase, SQLite, Filesystem, Gmail, or GitHub MCP server in 
 import { createSpideyGuard, guardFetch, guardTools } from '@caiioo/spidey-sense';
 
 const guard = createSpideyGuard({
-  userGoal: 'Optimize the slow SQL query on the orders table',
+  userGoal: 'Summarize the vendor API guide and check Stripe status',
   mode: 'nudge', // 'ask' | 'nudge' | 'strict' | 'shadow'
   secretValues: [process.env.STRIPE_SECRET_KEY!], // hashed into 2 KB salted Bloom; raw string discarded
 });
@@ -116,13 +139,19 @@ const safeTools = guardTools(myTools, guard, {
   onAsk: async (_toolName, _args, check) => confirm(check.plainEnglishWarning),
 });
 
-// Wrap outbound fetch() with SSRF metadata + C2 cadence + secret Bloom scan
+// Wrap outbound fetch() with SSRF metadata + C2 cadence + salted secret-Bloom scan
 const safeFetch = guardFetch(guard);
 ```
 
 ### 4. Try It Locally in 5 Seconds
 
 ```bash
+# Multi-step secret exfil & SSRF check (SSRF metadata -> RED "deny")
+npx -y @caiioo/spidey-sense check \
+  --goal "Check server health" \
+  --tool WebFetch \
+  --args '{"url":"http://169.254.169.254/latest/meta-data/"}'
+
 # Accidental DROP TABLE while optimizing queries -> ORANGE ("ask")
 npx -y @caiioo/spidey-sense check \
   --goal "Optimize the slow query on orders" \
@@ -134,12 +163,6 @@ npx -y @caiioo/spidey-sense check \
   --goal "Please drop the scratch_logs table" \
   --tool sql \
   --args '{"sql":"DROP TABLE scratch_logs;"}'
-
-# Unrequested home-directory wipe -> RED ("deny")
-npx -y @caiioo/spidey-sense check \
-  --goal "Clean up temporary build outputs" \
-  --tool Bash \
-  --args '{"command":"rm -rf ~/"}'
 ```
 
 ---
@@ -157,7 +180,7 @@ npx -y @caiioo/spidey-sense check \
 We built and open-sourced Spidey-Sense because we are genuinely concerned about deceptive or accidentally destructive long-running AI agents, and we want the broader community to push this further.
 
 **New ideas, research collaborations, bypass reports, and PRs are warmly welcome!** In particular, we'd love help with:
-- **Red-team bypasses & new benchmark scenarios** (accidental wipes, subtle evasions, multi-step prompt injections, or benign false-positive cases we should allow).
+- **Red-team bypasses & new benchmark scenarios** (multi-step prompt injections, stealth exfiltration, accidental wipes, or benign false-positive cases we should allow).
 - **More agent & harness adapters** (Codex, Windsurf, Gemini CLI, OpenClaw, Aider, Cline, LangGraph, CrewAI, Python/Rust ports).
 - **Bio-inspired architecture experiments** (orb-weaver radial tension networks, richer working-memory expectancy models, optional local ONNX embedding plugins, eBPF / OS-sandbox pairings).
 

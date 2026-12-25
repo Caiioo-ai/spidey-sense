@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ a9f3116c48f0
+// SYNCED FROM Caiioo-ai/Caiioo @ 7a358f7a8f50
 // Upstream path: src/shared/safety/portia-synganglion.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!
