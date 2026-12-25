@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ 7a358f7a8f50
+// SYNCED FROM Caiioo-ai/Caiioo @ a30391a209e3
 // Upstream path: src/shared/safety/flyhash-novelty.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!
