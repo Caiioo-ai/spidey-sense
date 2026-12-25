@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ 10b13f5128cf
+// SYNCED FROM Caiioo-ai/Caiioo @ a9f3116c48f0
 // Upstream path: src/shared/safety/spidey-sense.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!

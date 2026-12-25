@@ -54,9 +54,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "esbuild": "^0.28.0",
+    "esbuild": "^0.25.12",
     "tldts": "^7.0.19",
-    "typescript": "^5.8.0",
-    "vitest": "^4.1.11"
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
   }
 }
