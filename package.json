@@ -1,0 +1,62 @@
+{
+  "name": "@caiioo/spidey-sense",
+  "version": "0.1.0",
+  "description": "Standalone bio-inspired runtime safety guard for AI coding agents and MCP servers (Portia Synganglion + Warning Antennae). Catches prompt-injected exfiltration, accidental SQL/filesystem/git/cloud destruction, SSRF, and covert side channels locally in <1ms with zero cloud calls.",
+  "license": "MIT",
+  "author": "Caiioo (Six Cailloux, LLC)",
+  "homepage": "https://caiioo.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Caiioo-ai/spidey-sense.git"
+  },
+  "keywords": [
+    "ai-safety",
+    "agent-security",
+    "prompt-injection",
+    "claude-code",
+    "cursor",
+    "mcp",
+    "mcp-proxy",
+    "guardrails",
+    "runtime-security",
+    "spidey-sense",
+    "caiioo"
+  ],
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "bin": {
+    "spidey-sense": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "bugs": {
+    "url": "https://github.com/Caiioo-ai/spidey-sense/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.12",
+    "esbuild": "^0.25.0",
+    "tldts": "^7.0.19",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}
