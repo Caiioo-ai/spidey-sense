@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "Caiioo-ai/Caiioo",
-  "upstreamCommit": "38c151d378aec0dfb36357d6629d05d62cc33345",
+  "upstreamCommit": "10b13f5128cfb56ec9582cb899bb74a870d447c6",
   "packageVersion": "0.1.0",
   "trackedFileCount": 28,
   "files": {
     "packages/spidey-sense/.gitignore": "36d1c57a55ba4344c991647372c679f419e90f0f2dccaac8ba5da459a306adae",
     "packages/spidey-sense/CONTRIBUTING.md": "8874fdf98e2c8de9038d1f0c519ceaa1f1c1b033764eb35314a4dbb9ef75667d",
     "packages/spidey-sense/LICENSE": "1199e2df80299d746cd7eb48e00a1af2e4da049b0d18d64ba7b24dfd74591456",
-    "packages/spidey-sense/package.json": "83350fd0241505743497d65b2ebe25258ee3eb21ad9f1513e5f9324b8a1b271a",
+    "packages/spidey-sense/package.json": "74ece1a3634e7fe9afdd57147205749734ac0df8990698c02faba3e90e51ea61",
     "packages/spidey-sense/README.md": "15b246c52257c64dbb171c0418893f7909113308269ca398647fca94e00f01cc",
     "packages/spidey-sense/scripts/build.mjs": "2c689d793a6e099f6f8950a11ded1f7635c62f894d5892bd82a85d5d27125094",
     "packages/spidey-sense/SECURITY.md": "2e23277581759b87e282143a22b927c46795eda0c8a070b8710461aec6fb1797",

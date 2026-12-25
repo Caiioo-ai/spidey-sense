@@ -53,10 +53,10 @@
     "url": "https://github.com/Caiioo-ai/spidey-sense/issues"
   },
   "devDependencies": {
-    "@types/node": "^24.10.12",
-    "esbuild": "^0.25.0",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.0",
     "tldts": "^7.0.19",
-    "typescript": "^5.9.3",
+    "typescript": "^5.8.0",
     "vitest": "^4.1.11"
   }
 }
