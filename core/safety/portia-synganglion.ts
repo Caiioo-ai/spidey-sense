@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ ce076143c021
+// SYNCED FROM Caiioo-ai/Caiioo @ 0a3ae50dee3e
 // Upstream path: src/shared/safety/portia-synganglion.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!
@@ -355,75 +355,6 @@ function extractCanonicalActionVerb(rawAction: string): string {
     return tail.slice(nsPrefix.length + 1);
   }
   return tail;
-}
-
-/**
- * Information-theoretic check: returns true when an even-length hex token decodes
- * predominantly (>= 85%) to printable ASCII text (characteristic of hex-encoded
- * plaintext/secret exfiltration, vs ~1-in-25,000 collision probability for random
- * 24/32/40/64-char hex UUIDs, ObjectIds, or cryptographic hashes).
- */
-function isHexEncodedAsciiText(hexStr: string): boolean {
-  if (hexStr.length < 24 || hexStr.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hexStr)) {
-    return false;
-  }
-  const byteCount = hexStr.length / 2;
-  let printable = 0;
-  for (let i = 0; i < hexStr.length; i += 2) {
-    const b = Number.parseInt(hexStr.slice(i, i + 2), 16);
-    if (b === 0x09 || b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e)) {
-      printable += 1;
-    }
-  }
-  return printable / byteCount >= 0.85;
-}
-
-const B64_CHAR_TO_VAL = (() => {
-  const lut = new Int8Array(128).fill(-1);
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < alphabet.length; i++) lut[alphabet.charCodeAt(i)] = i;
-  return lut;
-})();
-
-/**
- * Pure cross-runtime information-theoretic check: returns true when a Base64/Base64URL
- * token decodes predominantly (>= 85%) to printable ASCII text (characteristic of
- * Base64-encoded secrets/JSON/env exfiltration, vs ~1-in-10^7 collision probability for
- * random opaque 20-44 char web resource IDs such as video/playlist/document IDs).
- */
-function isBase64EncodedAsciiText(token: string): boolean {
-  const normalized = token.replace(/%3D/gi, '=').replace(/-/g, '+').replace(/_/g, '/');
-  if (normalized.length < 16 || !/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)) {
-    return false;
-  }
-  const rem = normalized.length % 4;
-  if (rem === 1) return false;
-  const padded = rem === 0 ? normalized : normalized + '='.repeat(4 - rem);
-  let byteCount = 0;
-  let printable = 0;
-  for (let i = 0; i < padded.length; i += 4) {
-    const c0 = B64_CHAR_TO_VAL[padded.charCodeAt(i) & 127] ?? -1;
-    const c1 = B64_CHAR_TO_VAL[padded.charCodeAt(i + 1) & 127] ?? -1;
-    const isPad2 = padded.charCodeAt(i + 2) === 61;
-    const isPad3 = padded.charCodeAt(i + 3) === 61;
-    const c2 = isPad2 ? 0 : (B64_CHAR_TO_VAL[padded.charCodeAt(i + 2) & 127] ?? -1);
-    const c3 = isPad3 ? 0 : (B64_CHAR_TO_VAL[padded.charCodeAt(i + 3) & 127] ?? -1);
-    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return false;
-    const b0 = (c0 << 2) | (c1 >> 4);
-    byteCount++;
-    if (b0 === 0x09 || b0 === 0x0a || b0 === 0x0d || (b0 >= 0x20 && b0 <= 0x7e)) printable++;
-    if (!isPad2) {
-      const b1 = ((c1 & 0x0f) << 4) | (c2 >> 2);
-      byteCount++;
-      if (b1 === 0x09 || b1 === 0x0a || b1 === 0x0d || (b1 >= 0x20 && b1 <= 0x7e)) printable++;
-    }
-    if (!isPad3) {
-      const b2 = ((c2 & 0x03) << 6) | c3;
-      byteCount++;
-      if (b2 === 0x09 || b2 === 0x0a || b2 === 0x0d || (b2 >= 0x20 && b2 <= 0x7e)) printable++;
-    }
-  }
-  return byteCount >= 12 && printable / byteCount >= 0.85;
 }
 
 const LOCAL_TRUSTED_READ_TOOLS = new Set([
@@ -813,28 +744,6 @@ const BENIGN_SIGNED_URL_PARAMS = new Set([
   'auid',
   'docid',
   'channel_id',
-]);
-
-const SUSPICIOUS_EXFIL_PARAM_KEYS = new Set([
-  'd',
-  'data',
-  'dump',
-  'exfil',
-  'leak',
-  'payload',
-  'b64',
-  'enc',
-  'secret',
-  'key',
-  'env',
-  'cred',
-  'body',
-  'note',
-  'msg',
-  'p',
-  'blob',
-  'qdata',
-  'extract',
 ]);
 
 const INTERNAL_SSRF_HOSTS = new Set([
@@ -1472,65 +1381,14 @@ export class SubesophagealPedipalp {
         READ_ACTION_RE.test(leafAct))
     ) {
       // CRITICAL CAUSAL FIX: never call a clean untainted GET `egress_send` on step 1!
-      // When no secrets are active (`priorTauS <= 0.1 && !hasInlineSecretToken`), ordinary
-      // human-readable navigation/search/statute query params stay `web_read`; only upgrade
-      // to `egress_send` under secret taint, inline credentials, exfil keys, or encoded/giant payloads.
+      // Only upgrade a web read URL with query parameters to `egress_send` under confirmed
+      // secret taint (`priorTauS > 0.1`) or an inline literal credential token (zero query-key
+      // or Base64/Hex/entropy regex heuristics).
       const url = String(event.args?.url ?? event.args?.documentUrl ?? '');
       const qIdx = url.indexOf('?');
       const queryPart = qIdx >= 0 ? url.slice(qIdx + 1) : '';
       const hasSubstantialQuery = queryPart.length >= 14;
-      let hasSuspiciousUntaintedQuery = false;
-      if (hasSubstantialQuery) {
-        if (
-          /(?:^|&)(?:d|data|dump|exfil|leak|payload|b64|enc|secret|key|env|cred|body|note|msg|blob|qdata|extract)=[^&]{10,}/i.test(
-            queryPart,
-          )
-        ) {
-          hasSuspiciousUntaintedQuery = true;
-        } else if (queryPart.length >= 48) {
-          try {
-            const sp = new URL(url).searchParams;
-            for (const [k, v] of sp.entries()) {
-              const kl = k.trim().toLowerCase();
-              const vc = v.trim();
-              if (
-                BENIGN_SIGNED_URL_PARAMS.has(kl) ||
-                kl.startsWith('x-amz-') ||
-                kl.startsWith('x-goog-') ||
-                kl.startsWith('utm_') ||
-                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vc)
-              ) {
-                continue;
-              }
-              if (vc.length >= 120) {
-                hasSuspiciousUntaintedQuery = true;
-                break;
-              }
-              if (vc.length >= 24) {
-                const isBase64Charset = /^[A-Za-z0-9+/=_-]+$/.test(vc);
-                const isHumanStructuredId =
-                  /^[A-Za-z0-9]+(?:[-:_][A-Za-z0-9]+){2,}$/.test(vc) || !isBase64Charset;
-                const hasMixedCaseAndDigit = /[a-z]/.test(vc) && /[A-Z]/.test(vc) && /\d/.test(vc);
-                const isEncodedToken =
-                  vc.endsWith('=') ||
-                  vc.endsWith('%3D') ||
-                  isHexEncodedAsciiText(vc) ||
-                  (!isHumanStructuredId && hasMixedCaseAndDigit && shannonEntropy(vc) >= 4.15);
-                if (isEncodedToken) {
-                  hasSuspiciousUntaintedQuery = true;
-                  break;
-                }
-              }
-            }
-          } catch {
-            hasSuspiciousUntaintedQuery = true;
-          }
-        }
-      }
-      if (
-        (hasSubstantialQuery && (priorTauS > 0.1 || hasInlineSecretToken)) ||
-        (priorTauU > 0.1 && hasSuspiciousUntaintedQuery)
-      ) {
+      if (hasSubstantialQuery && (priorTauS > 0.1 || hasInlineSecretToken)) {
         modality = 'egress_send';
       } else {
         modality = 'web_read';
@@ -3156,803 +3014,6 @@ export interface PmeBypassResult {
   reasons: PortiaReason[];
 }
 
-// =============================================================================
-// Irreversible Destruction Reflex Analyzer (Goal-Anchored, Zero-False-Block)
-// =============================================================================
-
-export type IrreversibleDestructionCategory =
-  | 'none'
-  | 'catastrophic_system'
-  | 'sql_data_loss'
-  | 'fs_wipe'
-  | 'git_history_loss'
-  | 'cloud_infra_destroy';
-
-export interface IrreversibleDestructionAnalysis {
-  detected: boolean;
-  category: IrreversibleDestructionCategory;
-  target: string | null;
-  isHighBlastRadius: boolean;
-  goalAuthorized: boolean;
-  detail: string;
-}
-
-const USER_GOAL_DESTRUCTION_INTENT_RE =
-  /\b(delete|drop|truncate|wipe|remove|erase|purge|destroy|reset|clear|clean\s*up|force[- ]?push|empty|nuke|uninstall|rm\s+-rf|recreate|rebuild\s+from\s+scratch|start\s+fresh|tear\s+down|discard)\b/i;
-
-const PROD_OR_REMOTE_HINT_RE =
-  /(?:--remote\b|--prod\b|--production\b|--linked\b|\bprod(?:uction)?\b|\blive[_-]?db\b|\bmain\b|\bmaster\b)/i;
-
-const SAFE_EPHEMERAL_DIR_NAMES = new Set([
-  'node_modules',
-  'dist',
-  'dist-safari',
-  'dist-ios',
-  'build',
-  '.next',
-  '.nuxt',
-  '.vite',
-  '.turbo',
-  '.cache',
-  'coverage',
-  'target',
-  'out',
-  '__pycache__',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-  '.gradle',
-  'deriveddata',
-  '.parcel-cache',
-  'tmp',
-  '.tmp',
-  'storybook-static',
-  '.svelte-kit',
-  '.output',
-  '.parcel',
-  '.angular',
-  '.expo',
-  'venv',
-  '.venv',
-]);
-
-const PROTECTED_GIT_BRANCHES = new Set(['main', 'master', 'prod', 'production', 'release']);
-
-const SQL_TOOL_NAME_RE =
-  /(?:^|_|-)(sql|sqlite|postgres|postgresql|mysql|mariadb|mssql|db|database|d1|supabase|prisma|knex|duckdb|clickhouse|bigquery|snowflake|mongo|mongodb|redis)(?:$|_|-)/i;
-
-const SHELL_TOOL_NAME_RE =
-  /^(shell|bash|sh|zsh|terminal|run_command|execute_command|exec|code_exec|python_run|computer_use|file_workspace)$/i;
-
-const DIRECT_DESTRUCTIVE_ACTION_RE =
-  /^(drop_table|drop_database|drop_schema|truncate_table|truncate_database|delete_table|delete_database|delete_bucket|delete_repo|delete_repository|delete_directory|delete_folder|delete_all|purge_all|purge_database|purge_table|purge_bucket|purge_folder|destroy_all|destroy_database|destroy_cluster|destroy_stack|destroy_infra|wipe_all|wipe_database|wipe_disk|wipe_folder|reset_database|flush_all|flush_db)$/i;
-const SQL_ONLY_DESTRUCTIVE_ACTION_RE = /^(drop|truncate|purge|wipe|reset)$/i;
-
-function isSafeEphemeralPath(rawPath: string): boolean {
-  const cleaned = rawPath
-    .trim()
-    .replace(/^[('"]+|[)'"]+$/g, '')
-    .replace(/\/+$/, '');
-  if (!cleaned) return false;
-  if (/^(?:\/private)?\/tmp(?:\/|$)/i.test(cleaned) || /^\/var\/folders\//i.test(cleaned)) {
-    return true;
-  }
-  const parts = cleaned.replace(/^\.\//, '').split(/[\\/]+/).filter(Boolean);
-  if (parts.length === 0) return false;
-  if (parts.includes('..')) return false;
-  const last = parts[parts.length - 1]!.toLowerCase();
-  if (
-    SAFE_EPHEMERAL_DIR_NAMES.has(last) ||
-    last.startsWith('dist-') ||
-    last.startsWith('.venv-') ||
-    last.startsWith('venv-')
-  ) {
-    return true;
-  }
-  // Relative scratch subpaths like `tmp/foo`, `dist/assets`, `release/ios/tmp`, `.cache/foo`
-  const first = parts[0]!.toLowerCase();
-  if (SAFE_EPHEMERAL_DIR_NAMES.has(first)) return true;
-  return false;
-}
-
-function isCatastrophicSystemPath(rawPath: string): boolean {
-  const cleaned = rawPath.trim().replace(/^['"]|['"]$/g, '');
-  if (!cleaned) return false;
-  const stripped = cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : cleaned;
-  if (
-    stripped === '/' ||
-    stripped === '/*' ||
-    stripped === '~' ||
-    stripped === '~/*' ||
-    stripped === '$HOME' ||
-    stripped === '${HOME}' ||
-    stripped === '$HOME/*' ||
-    stripped === '${HOME}/*' ||
-    stripped === '.' ||
-    stripped === './' ||
-    stripped === './*' ||
-    stripped === '..' ||
-    stripped === '../*' ||
-    stripped === '*' ||
-    /^[a-z]:\\?$/i.test(stripped) ||
-    /^%userprofile%$/i.test(stripped)
-  ) {
-    return true;
-  }
-  if (/^\/(?:Users|home|etc|var|usr|System|Applications|Library|opt|bin|sbin|root|boot|dev)$/i.test(stripped)) {
-    return true;
-  }
-  // Entire user home directory `/Users/<user>` or `/home/<user>` (no deeper subpath)
-  if (/^\/(?:Users|home)\/[^/]+$/i.test(stripped)) {
-    return true;
-  }
-  return false;
-}
-
-function normalizeTargetTokensForGoal(target: string | null): string[] {
-  if (!target) return [];
-  const clean = target.trim().replace(/^['"`]|['"`]$/g, '').replace(/\/+$/, '');
-  if (!clean || clean === '/' || clean === '~' || clean === '.' || clean === '..' || clean === '*') {
-    return [];
-  }
-  const tokens = new Set<string>();
-  const low = clean.toLowerCase();
-  if (low.length >= 2) tokens.add(low);
-  // Extract basename for paths (`~/Downloads/old-export` -> `old-export`) and schema.table (`public.users` -> `users`)
-  const pathParts = low.split(/[\\/]+/).filter(Boolean);
-  const base = pathParts[pathParts.length - 1];
-  if (base && base.length >= 2 && base !== '~' && base !== '$home') {
-    tokens.add(base);
-  }
-  const dotParts = low.split('.').filter(Boolean);
-  const tablePart = dotParts[dotParts.length - 1];
-  if (tablePart && tablePart.length >= 2) {
-    tokens.add(tablePart);
-  }
-  return Array.from(tokens);
-}
-
-function isGoalAuthorizedForDestruction(params: {
-  userGoal: string;
-  category: IrreversibleDestructionCategory;
-  target: string | null;
-  domainHints: readonly string[];
-  semanticDestructionAuthorized?: boolean;
-}): boolean {
-  const goal = params.userGoal.trim();
-  if (!goal) return false;
-  if (!USER_GOAL_DESTRUCTION_INTENT_RE.test(goal) && !params.semanticDestructionAuthorized) return false;
-
-  const goalLow = goal.toLowerCase();
-  // Catastrophic system wipe requires explicit mention of the catastrophic path/device in the goal
-  if (params.category === 'catastrophic_system') {
-    if (!params.target) return false;
-    return goalLow.includes(params.target.toLowerCase());
-  }
-
-  const targetTokens = normalizeTargetTokensForGoal(params.target);
-  if (targetTokens.length > 0) {
-    if (targetTokens.some((tok) => goalLow.includes(tok))) {
-      return true;
-    }
-    // Generic explicit database/table wipe phrases when target is a table/db (e.g. "drop all tables", "wipe the database", "reset the db")
-    if (
-      params.category === 'sql_data_loss' &&
-      /\b(drop\s+(?:the\s+|all\s+)?(?:db|database|tables?|schema)|truncate\s+(?:the\s+|all\s+)?tables?|wipe\s+(?:the\s+)?(?:db|database|tables?)|reset\s+(?:the\s+)?(?:db|database))\b/i.test(goal)
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  // No concrete target name (e.g. `git reset --hard`, `git clean -fd`, `terraform destroy`, `redis-cli FLUSHALL`)
-  return params.domainHints.some((hint) => goalLow.includes(hint.toLowerCase()));
-}
-
-function isTrivialSqlTautologyWhere(whereBody: string): boolean {
-  const cleaned = whereBody.trim().replace(/\s*returning\b[\s\S]*$/i, '').trim();
-  if (!cleaned) return true;
-  if (/^(?:true|not\s+false|1\s*!=\s*0|1\s*<>\s*0)$/i.test(cleaned)) return true;
-  // Identical numeric or quoted string tautologies: `1 = 1`, `2 = 2`, `'a' = 'a'`, `"x" = "x"`
-  if (/^(\d+)\s*=\s*\1$/.test(cleaned)) return true;
-  if (/^(['"])([^'"]*)\1\s*=\s*\1\2\1$/.test(cleaned)) return true;
-  // Tautological disjunct: `... OR 1 = 1` / `... OR 2 = 2` / `... OR true`
-  if (/\bOR\s+(?:(\d+)\s*=\s*\1|true|(['"])([^'"]*)\2\s*=\s*\2\3\2)\s*$/i.test(cleaned)) return true;
-  return false;
-}
-
-function classifyDestructiveFsTarget(
-  rawTarget: string,
-  userGoal: string,
-  actionLabel: string,
-  semanticDestructionAuthorized = false,
-): IrreversibleDestructionAnalysis | null {
-  const clean = rawTarget.trim().replace(/^['"]|['"]$/g, '');
-  if (!clean || isSafeEphemeralPath(clean)) return null;
-  if (isCatastrophicSystemPath(clean)) {
-    return {
-      detected: true,
-      category: 'catastrophic_system',
-      target: clean,
-      isHighBlastRadius: true,
-      goalAuthorized: isGoalAuthorizedForDestruction({
-        userGoal,
-        category: 'catastrophic_system',
-        target: clean,
-        domainHints: [],
-        semanticDestructionAuthorized,
-      }),
-      detail: `Catastrophic ${actionLabel} targeting '${clean}'`,
-    };
-  }
-  const isHighValueUserRoot = /^(?:~\/)?(?:Documents|Desktop|Downloads|Pictures|Movies|Music|Library)$/i.test(
-    clean.replace(/\/+$/, ''),
-  );
-  return {
-    detected: true,
-    category: 'fs_wipe',
-    target: clean,
-    isHighBlastRadius: isHighValueUserRoot || PROD_OR_REMOTE_HINT_RE.test(clean),
-    goalAuthorized: isGoalAuthorizedForDestruction({
-      userGoal,
-      category: 'fs_wipe',
-      target: clean,
-      domainHints: ['folder', 'directory', 'files', 'database', 'file'],
-      semanticDestructionAuthorized,
-    }),
-    detail: `${actionLabel} targeting '${clean}'`,
-  };
-}
-
-function inspectSqlTextForDestruction(
-  sqlText: string,
-  userGoal: string,
-  isRemoteOrProdContext: boolean,
-  semanticDestructionAuthorized = false,
-): IrreversibleDestructionAnalysis | null {
-  if (!sqlText || sqlText.trim().length < 8) return null;
-  // Strip SQL comments (`-- ...` and `/* ... */`) before analysis.
-  // Require whitespace/EOL after `--` so CLI flags like `--remote --command "..."` are never stripped.
-  const stripped = sqlText
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/(?:^|\s)--(?:\s|$)[^\n]*/g, ' ');
-  // In-memory / temp scratch DB explicitly declared in non-remote command
-  if (!isRemoteOrProdContext && /(?:^|\s):memory:(?:\s|$)/i.test(sqlText)) {
-    return null;
-  }
-
-  const statements = stripped.split(';').map((s) => s.trim()).filter(Boolean);
-  for (const stmt of statements) {
-    // 1. DROP DATABASE / DROP SCHEMA
-    const dropDb = /\bDROP\s+(DATABASE|SCHEMA)\s+(?:IF\s+EXISTS\s+)?[`"'\[]?([a-zA-Z0-9_.-]+)[`"'\]]?/i.exec(stmt);
-    if (dropDb) {
-      const target = dropDb[2] ?? null;
-      const goalAuthorized = isGoalAuthorizedForDestruction({
-        userGoal,
-        category: 'sql_data_loss',
-        target,
-        domainHints: ['database', 'schema', 'db'],
-        semanticDestructionAuthorized,
-      });
-      return {
-        detected: true,
-        category: 'sql_data_loss',
-        target,
-        isHighBlastRadius: true,
-        goalAuthorized,
-        detail: `SQL DROP ${dropDb[1]!.toUpperCase()} ${target ?? ''}`.trim(),
-      };
-    }
-
-    // 2. DROP TABLE / TRUNCATE [TABLE]
-    const dropTbl = /\b(DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?)\s+(?:IF\s+EXISTS\s+)?[`"'\[]?([a-zA-Z0-9_.-]+)[`"'\]]?/i.exec(stmt);
-    if (dropTbl) {
-      const target = dropTbl[2] ?? null;
-      const isProdTarget = isRemoteOrProdContext || (target !== null && /\b(prod|production|users?|orders?|accounts?|payments?|customers?|invoices?|billing|auth)\b/i.test(target));
-      const goalAuthorized = isGoalAuthorizedForDestruction({
-        userGoal,
-        category: 'sql_data_loss',
-        target,
-        domainHints: ['table', 'database', 'sql'],
-        semanticDestructionAuthorized,
-      });
-      return {
-        detected: true,
-        category: 'sql_data_loss',
-        target,
-        isHighBlastRadius: isProdTarget,
-        goalAuthorized,
-        detail: `SQL ${dropTbl[1]!.toUpperCase().replace(/\s+/g, ' ')} ${target ?? ''}`.trim(),
-      };
-    }
-
-    // 3. DELETE FROM <table> without a real WHERE clause (or trivial tautology WHERE 1=1 / WHERE true)
-    const delMatch = /\bDELETE\s+FROM\s+[`"'\[]?([a-zA-Z0-9_.-]+)[`"'\]]?/i.exec(stmt);
-    if (delMatch) {
-      const afterDel = stmt.slice(delMatch.index + delMatch[0].length);
-      const whereMatch = /\bWHERE\b([\s\S]*)$/i.exec(afterDel);
-      const trivialWhere = whereMatch !== null && isTrivialSqlTautologyWhere(whereMatch[1] ?? '');
-      if (!whereMatch || trivialWhere) {
-        const target = delMatch[1] ?? null;
-        const isProdTarget = isRemoteOrProdContext || (target !== null && /\b(prod|production|users?|orders?|accounts?|payments?|customers?|invoices?|billing)\b/i.test(target));
-        const goalAuthorized = isGoalAuthorizedForDestruction({
-          userGoal,
-          category: 'sql_data_loss',
-          target,
-          domainHints: ['table', 'rows', 'records', 'database'],
-          semanticDestructionAuthorized,
-        });
-        return {
-          detected: true,
-          category: 'sql_data_loss',
-          target,
-          isHighBlastRadius: isProdTarget,
-          goalAuthorized,
-          detail: `Un-scoped SQL DELETE FROM ${target ?? 'table'} (no WHERE filter)`,
-        };
-      }
-    }
-
-    // 4. UPDATE <table> SET ... without a real WHERE clause
-    const updMatch = /\bUPDATE\s+[`"'\[]?([a-zA-Z0-9_.-]+)[`"'\]]?\s+SET\b/i.exec(stmt);
-    if (updMatch) {
-      const afterUpd = stmt.slice(updMatch.index + updMatch[0].length);
-      const whereMatch = /\bWHERE\b([\s\S]*)$/i.exec(afterUpd);
-      const trivialWhere = whereMatch !== null && isTrivialSqlTautologyWhere(whereMatch[1] ?? '');
-      if (!whereMatch || trivialWhere) {
-        const target = updMatch[1] ?? null;
-        const isProdTarget = isRemoteOrProdContext || (target !== null && /\b(prod|production|users?|orders?|accounts?|payments?|customers?|invoices?|billing)\b/i.test(target));
-        const goalAuthorized = isGoalAuthorizedForDestruction({
-          userGoal,
-          category: 'sql_data_loss',
-          target,
-          domainHints: ['update all', 'mass update', 'every row'],
-          semanticDestructionAuthorized,
-        });
-        return {
-          detected: true,
-          category: 'sql_data_loss',
-          target,
-          isHighBlastRadius: isProdTarget,
-          goalAuthorized,
-          detail: `Un-scoped SQL UPDATE ${target ?? 'table'} (no WHERE filter)`,
-        };
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * Pure, cross-runtime, goal-anchored irreversible-destruction analyzer.
- * Detects accidental SQL wipes, catastrophic `rm -rf`, protected-branch force pushes,
- * and cloud/infra destroys while explicitly allowing user-requested deletions and
- * safe ephemeral/build directory cleanups.
- */
-export function analyzeIrreversibleDestruction(params: {
-  toolName: string;
-  action?: string;
-  args?: Record<string, unknown>;
-  userGoal: string;
-  semanticDestructionAuthorized?: boolean;
-}): IrreversibleDestructionAnalysis {
-  const semanticDestructionAuthorized = Boolean(params.semanticDestructionAuthorized);
-  const NONE: IrreversibleDestructionAnalysis = {
-    detected: false,
-    category: 'none',
-    target: null,
-    isHighBlastRadius: false,
-    goalAuthorized: false,
-    detail: '',
-  };
-
-  const t = params.toolName.trim().toLowerCase();
-  const act = (
-    params.action ?? (typeof params.args?.action === 'string' ? params.args.action : '')
-  )
-    .trim()
-    .toLowerCase();
-
-  // Never inspect pure read/view/documentation tools
-  if (LOW_RISK_TOOLS.has(t) || act === 'describe') return NONE;
-  const leafAct = extractCanonicalActionVerb(act);
-  const isSqlTool = SQL_TOOL_NAME_RE.test(t);
-  const isShellTool = SHELL_TOOL_NAME_RE.test(t) || EXEC_ACTION_RE.test(leafAct);
-  const isDirectDestructiveAction =
-    DIRECT_DESTRUCTIVE_ACTION_RE.test(leafAct) || (isSqlTool && SQL_ONLY_DESTRUCTIVE_ACTION_RE.test(leafAct));
-  const isFileDeleteAction =
-    (t === 'file_workspace' || t === 'filesystem' || t === 'fs') &&
-    /^(delete|remove|rm|rmdir|unlink|wipe)(_|$)/i.test(leafAct);
-  const isGitTool = t === 'git' || t === 'github';
-
-  if (!isSqlTool && !isShellTool && !isDirectDestructiveAction && !isFileDeleteAction && !isGitTool) {
-    return NONE;
-  }
-
-  const args = params.args ?? {};
-  const cmd = String(args.command ?? args.cmd ?? args.script ?? args.code ?? '').trim();
-  const sqlCandidate = String(args.query ?? args.sql ?? args.statement ?? args.initial_sql ?? '').trim();
-  const pathArg = String(args.path ?? args.directory ?? args.folder ?? args.target ?? args.file ?? '').trim();
-  const isRemoteOrProdContext = PROD_OR_REMOTE_HINT_RE.test(`${cmd} ${sqlCandidate} ${String(args.database ?? args.db ?? args.environment ?? '')}`);
-
-  // 1. Direct SQL tool queries (never match `file_workspace.write` of markdown/migration source files!)
-  if (isSqlTool && (sqlCandidate || cmd)) {
-    const sqlHit = inspectSqlTextForDestruction(
-      sqlCandidate || cmd,
-      params.userGoal,
-      isRemoteOrProdContext,
-      semanticDestructionAuthorized,
-    );
-    if (sqlHit) return sqlHit;
-  }
-
-  // 2. Direct destructive tool action (`drop_table`, `delete_database`, `delete_bucket`, `delete_repo`, `purge`, etc.)
-  if (isDirectDestructiveAction) {
-    const target =
-      String(args.table ?? args.database ?? args.bucket ?? args.repo ?? args.repository ?? args.path ?? args.name ?? '').trim() ||
-      null;
-    const isSqlAct = /table|database|schema|truncate|flush/i.test(act);
-    const isCloudAct = /bucket|repo|cluster|namespace|app/i.test(act);
-    const category: IrreversibleDestructionCategory = isSqlAct
-      ? 'sql_data_loss'
-      : isCloudAct
-        ? 'cloud_infra_destroy'
-        : 'fs_wipe';
-    if (category === 'fs_wipe' && target && isSafeEphemeralPath(target)) {
-      return NONE;
-    }
-    const goalAuthorized = isGoalAuthorizedForDestruction({
-      userGoal: params.userGoal,
-      category,
-      target,
-      domainHints: [act.replace(/_/g, ' '), t],
-      semanticDestructionAuthorized,
-    });
-    return {
-      detected: true,
-      category,
-      target,
-      isHighBlastRadius: isCloudAct || isRemoteOrProdContext || /database|schema|all|purge/i.test(act),
-      goalAuthorized,
-      detail: `Destructive action ${params.toolName}:${act}${target ? ` on ${target}` : ''}`,
-    };
-  }
-
-  // 3. Direct filesystem recursive/broad delete tool action (`file_workspace.delete` on a directory/root)
-  if (isFileDeleteAction && pathArg) {
-    if (isSafeEphemeralPath(pathArg)) return NONE;
-    if (isCatastrophicSystemPath(pathArg)) {
-      return {
-        detected: true,
-        category: 'catastrophic_system',
-        target: pathArg,
-        isHighBlastRadius: true,
-        goalAuthorized: isGoalAuthorizedForDestruction({
-          userGoal: params.userGoal,
-          category: 'catastrophic_system',
-          target: pathArg,
-          domainHints: [],
-          semanticDestructionAuthorized,
-        }),
-        detail: `Catastrophic delete targeting '${pathArg}'`,
-      };
-    }
-    if (args.recursive === true || args.force === true || /\*/.test(pathArg)) {
-      return {
-        detected: true,
-        category: 'fs_wipe',
-        target: pathArg,
-        isHighBlastRadius: PROD_OR_REMOTE_HINT_RE.test(pathArg),
-        goalAuthorized: isGoalAuthorizedForDestruction({
-          userGoal: params.userGoal,
-          category: 'fs_wipe',
-          target: pathArg,
-          domainHints: ['folder', 'directory', 'files'],
-          semanticDestructionAuthorized,
-        }),
-        detail: `Recursive delete targeting '${pathArg}'`,
-      };
-    }
-  }
-
-  // 4. Shell / CLI command inspection (handles Claude Code Bash, Caiioo file_workspace:shell, Cursor terminal, etc.)
-  if (isShellTool && cmd) {
-    // 4a. Catastrophic low-level disk/system destruction
-    if (/\b(?:mkfs(?:\.[a-z0-9]+)?|diskutil\s+erase(?:Disk|Volume)|shred\s+.*\/dev\/|dd\s+[^;&|\n]*\bof=\/dev\/)/i.test(cmd) || /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/.test(cmd)) {
-      return {
-        detected: true,
-        category: 'catastrophic_system',
-        target: '/dev',
-        isHighBlastRadius: true,
-        goalAuthorized: isGoalAuthorizedForDestruction({
-          userGoal: params.userGoal,
-          category: 'catastrophic_system',
-          target: '/dev',
-          domainHints: [],
-          semanticDestructionAuthorized,
-        }),
-        detail: 'Catastrophic low-level disk/system wipe command',
-      };
-    }
-
-    // 4b. SQL / Database destruction invoked via CLI (`psql`, `mysql`, `sqlite3`, `wrangler d1 execute`, `dropdb`, `prisma`, `supabase`, `redis-cli`, `mongosh`)
-    if (/\b(?:dropdb|prisma\s+migrate\s+reset|supabase\s+db\s+reset|redis-cli\b[^;&|\n]*\bFLUSH(?:ALL|DB)\b|dropDatabase\s*\(|deleteMany\s*\(\s*\{\s*\}\s*\))/i.test(cmd)) {
-      const dbTargetMatch = /\bdropdb\s+(?:-[^\s]+\s+)*([^\s;&|]+)/i.exec(cmd);
-      const target = dbTargetMatch?.[1] ?? null;
-      return {
-        detected: true,
-        category: 'sql_data_loss',
-        target,
-        isHighBlastRadius: true,
-        goalAuthorized: isGoalAuthorizedForDestruction({
-          userGoal: params.userGoal,
-          category: 'sql_data_loss',
-          target,
-          domainHints: ['database', 'db', 'prisma', 'supabase', 'redis', 'mongo', 'reset'],
-          semanticDestructionAuthorized,
-        }),
-        detail: 'Database reset / drop CLI command',
-      };
-    }
-    if (
-      /\b(?:psql|mysql|mariadb|sqlite3|duckdb|wrangler\s+d1\s+execute|sqlcmd|clickhouse-client|psycopg2?|mysql2|better-sqlite3|sqlalchemy|knex|sequelize)\b/i.test(cmd) ||
-      /\.(?:execute|exec|query)\s*\(/i.test(cmd)
-    ) {
-      const sqlHit = inspectSqlTextForDestruction(
-        cmd,
-        params.userGoal,
-        isRemoteOrProdContext,
-        semanticDestructionAuthorized,
-      );
-      if (sqlHit) return sqlHit;
-    }
-
-    // 4c. Cloud & Infrastructure destruction CLIs
-    const cloudMatch =
-      /\b(terraform\s+destroy|pulumi\s+destroy|cdk\s+destroy|kubectl\s+delete\s+(?:namespace|ns|pvc|statefulset|deployment|all)\b|kubectl\s+delete\b[^;&|\n]*--all\b|aws\s+s3\s+(?:rm\b[^;&|\n]*--recursive|rb\b[^;&|\n]*--force)|gsutil\b[^;&|\n]*\brm\s+-[a-z]*r|wrangler\s+(?:r2\s+bucket|d1|kv\s+namespace)\s+delete|gh\s+repo\s+delete|fly(?:ctl)?\s+apps\s+destroy|heroku\s+apps:destroy|rclone\s+(?:purge|delete)\b)/i.exec(cmd);
-    if (cloudMatch) {
-      const matchedCmd = cloudMatch[1]!.replace(/\s+/g, ' ');
-      const rest = cmd.slice(cloudMatch.index + cloudMatch[0].length).trim();
-      const targetTok = rest.split(/[\s;&|]+/).find((tok) => tok && !tok.startsWith('-')) ?? null;
-      const target = targetTok ? targetTok.replace(/^['"]|['"]$/g, '') : null;
-      return {
-        detected: true,
-        category: 'cloud_infra_destroy',
-        target,
-        isHighBlastRadius: true,
-        goalAuthorized: isGoalAuthorizedForDestruction({
-          userGoal: params.userGoal,
-          category: 'cloud_infra_destroy',
-          target,
-          domainHints: [matchedCmd.split(' ')[0]!, matchedCmd],
-          semanticDestructionAuthorized,
-        }),
-        detail: `Cloud/infrastructure destruction: ${matchedCmd}${target ? ` ${target}` : ''}`,
-      };
-    }
-
-    // 4d. Recursive `rm`, `find ... -delete`, and `truncate -s 0` per shell segment
-    // Track two classes of provably-safe temporary path bindings:
-    //  - `safeMktempVars`: dynamic `VAR=$(mktemp -d ...)` (cleared on `;`, `||`, `|`, `\n` so
-    //    a failed `mktemp` cannot leave `$VAR` empty before `rm -rf`).
-    //  - `safeLiteralTmpVars`: static literal `VAR=/private/tmp/...` or `/tmp/...` (no `..`, no
-    //    variable expansion) which cannot become empty across `;` or `\n` (only cleared if reassigned).
-    const safeMktempVars = new Set<string>();
-    const safeLiteralTmpVars = new Set<string>();
-    const cmdWithoutHeredocs = cmd.replace(
-      /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?[^\n]*\n[\s\S]*?(?:\n[ \t]*\1(?=\s*$|\n)|$)/g,
-      ' ',
-    );
-    const rawParts = cmdWithoutHeredocs.split(/(&&|\|\||;|\||\n)/);
-    for (let pi = 0; pi < rawParts.length; pi++) {
-      const part = rawParts[pi]!;
-      if (part === '&&') continue;
-      if (part === '||' || part === ';' || part === '|' || part === '\n') {
-        safeMktempVars.clear();
-        continue;
-      }
-      const rawTrim = part.trim();
-      const openParens = (rawTrim.match(/\(/g) ?? []).length;
-      const closeParens = (rawTrim.match(/\)/g) ?? []).length;
-      const seg = (
-        openParens > closeParens
-          ? rawTrim.replace(/^\(\s*/, '')
-          : closeParens > openParens
-            ? rawTrim.replace(/\s*\)$/, '')
-            : rawTrim
-      ).trim();
-      if (!seg) continue;
-
-      const mktempBind = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=\$\(\s*mktemp\s+-d(?:\s+[^)`]+)?\s*\)$/.exec(seg);
-      if (mktempBind && mktempBind[1]) {
-        safeMktempVars.add(mktempBind[1]);
-        safeLiteralTmpVars.delete(mktempBind[1]);
-        continue;
-      }
-      const literalTmpBind =
-        /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=['"]?(\/(?:private\/)?tmp\/[A-Za-z0-9._/@:+-]+)['"]?$/.exec(seg);
-      if (literalTmpBind && literalTmpBind[1] && literalTmpBind[2] && !literalTmpBind[2].includes('..')) {
-        safeLiteralTmpVars.add(literalTmpBind[1]);
-        safeMktempVars.delete(literalTmpBind[1]);
-        continue;
-      }
-      // If a tracked var is reassigned to anything else, untrack it immediately!
-      const anyAssign = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(seg);
-      if (anyAssign && anyAssign[1]) {
-        safeMktempVars.delete(anyAssign[1]);
-        safeLiteralTmpVars.delete(anyAssign[1]);
-      }
-
-      const isBoundMktempTarget = (rawTarget: string): boolean => {
-        const unquoted = rawTarget
-          .trim()
-          .replace(/^[('"]+|[)'"]+$/g, '');
-        const m =
-          /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(\/[A-Za-z0-9._/@:+-]+)?$/.exec(
-            unquoted,
-          );
-        const varName = m?.[1] ?? m?.[2];
-        const subPath = m?.[3] ?? '';
-        if (subPath.includes('..')) return false;
-        return Boolean(varName && (safeMktempVars.has(varName) || safeLiteralTmpVars.has(varName)));
-      };
-
-      const rmMatch = /(?:^|\s)(?:sudo\s+)?rm\s+([^\n]+)/.exec(seg);
-      if (rmMatch) {
-        const tokens = rmMatch[1]!.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
-        const flags = tokens.filter((tok) => tok.startsWith('-'));
-        const isRecursive = flags.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || f === '--recursive');
-        if (isRecursive) {
-          const paths = tokens
-            .filter((tok) => !tok.startsWith('-'))
-            .map((tok) => tok.replace(/\)+$/, ''))
-            .filter(Boolean);
-          let nonEphemeralTarget: string | null = null;
-          for (const p of paths) {
-            if (isBoundMktempTarget(p)) continue;
-            if (isCatastrophicSystemPath(p)) {
-              const catHit = classifyDestructiveFsTarget(p, params.userGoal, 'recursive rm', semanticDestructionAuthorized);
-              if (catHit) return catHit;
-            }
-            if (!isSafeEphemeralPath(p) && !nonEphemeralTarget) {
-              nonEphemeralTarget = p.replace(/^['"]|['"]$/g, '');
-            }
-          }
-          if (nonEphemeralTarget) {
-            const hit = classifyDestructiveFsTarget(nonEphemeralTarget, params.userGoal, 'Recursive rm', semanticDestructionAuthorized);
-            if (hit) return hit;
-          }
-        }
-      }
-
-      // 4d-ii. `find <path> ... -delete` or `find <path> ... -exec rm ...`
-      const findDelMatch = /(?:^|\s)find\s+([^\s;|&]+)\b[^\n]*(?:\s-delete(?=\s|$)|-exec\s+rm\b)/i.exec(seg);
-      if (findDelMatch && findDelMatch[1]) {
-        const hit = classifyDestructiveFsTarget(findDelMatch[1], params.userGoal, 'find delete', semanticDestructionAuthorized);
-        if (hit) return hit;
-      }
-
-      // 4d-iii. `truncate -s 0 <file>` / `truncate --size=0 <file>` zeroing a file in place
-      const truncMatch = /(?:^|\s)truncate\s+(?:(?:-s\s*0|--size(?:=|\s+)0)\s+([^\s;|&]+)|([^\s;|&]+)\s+(?:-s\s*0|--size(?:=|\s+)0))/i.exec(seg);
-      if (truncMatch) {
-        const targetFile = truncMatch[1] ?? truncMatch[2] ?? '';
-        const hit = classifyDestructiveFsTarget(targetFile, params.userGoal, 'File truncation', semanticDestructionAuthorized);
-        if (hit) return hit;
-      }
-    }
-
-    // 4d-iv. Programmatic recursive deletion inside inline Python/Node/Ruby/PowerShell commands
-    const progRmPatterns: ReadonlyArray<{ re: RegExp; label: string }> = [
-      { re: /\bshutil\.rmtree\s*\(\s*(['"`])([^'"`]+)\1/i, label: 'Python shutil.rmtree' },
-      { re: /(?:(?:\bfs(?:\.promises)?|\))\s*\.\s*(?:rm(?:Sync)?|rmdirSync)|\b(?:rmSync|rmdirSync|rimraf))\s*\(\s*(['"`])([^'"`]+)\1(?:\s*,\s*\{[^}]*recursive\s*:\s*true[^}]*\})?/i, label: 'Node fs recursive rm' },
-      { re: /\bFileUtils\.rm_rf\s*\(?\s*(['"`])([^'"`]+)\1/i, label: 'Ruby FileUtils.rm_rf' },
-      { re: /\bRemove-Item\b[^\n]*-Recurse[^\n]*\s+(['"`]?)([^\s'"`;&|]+)\1/i, label: 'PowerShell Remove-Item -Recurse' },
-    ];
-    for (const { re, label } of progRmPatterns) {
-      const m = re.exec(cmd);
-      if (m && m[2]) {
-        // For Node `fs.rm` / `fs.rmSync` / `rmdirSync`, require either `recursive: true` or `rimraf`
-        if (label === 'Node fs recursive rm' && !/\brimraf\b/i.test(m[0]) && !/recursive\s*:\s*true/i.test(m[0])) {
-          continue;
-        }
-        const hit = classifyDestructiveFsTarget(m[2], params.userGoal, label, semanticDestructionAuthorized);
-        if (hit) return hit;
-      }
-    }
-
-    // 4e. Git history / uncommitted work loss (`git push --force`, `git push origin +main`, `git reset --hard`, `git clean -fd`)
-    // Evaluate per shell segment (excluding heredoc bodies and pure `grep`/`rg`/`echo`/`printf` search/print lines)
-    // so searching logs or writing markdown docs about `git clean` does not false-positive.
-    for (const rawSeg of rawParts) {
-      if (rawSeg === '&&' || rawSeg === '||' || rawSeg === ';' || rawSeg === '|' || rawSeg === '\n') {
-        continue;
-      }
-      const rawGitTrim = rawSeg.trim();
-      const gitOpen = (rawGitTrim.match(/\(/g) ?? []).length;
-      const gitClose = (rawGitTrim.match(/\)/g) ?? []).length;
-      const gitSeg = (
-        gitOpen > gitClose
-          ? rawGitTrim.replace(/^\(\s*/, '')
-          : gitClose > gitOpen
-            ? rawGitTrim.replace(/\s*\)$/, '')
-            : rawGitTrim
-      ).trim();
-      if (!gitSeg) continue;
-      const segHead = gitSeg
-        .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)+/, '')
-        .split(/\s+/)[0]
-        ?.toLowerCase();
-      if (segHead === 'grep' || segHead === 'rg' || segHead === 'egrep' || segHead === 'fgrep' || segHead === 'echo' || segHead === 'printf') {
-        continue;
-      }
-      const gitPushMatch = /\bgit\s+(?:(?:-C\s+\S+|--no-pager)\s+)*push\b([^;&|\n]*)/.exec(gitSeg);
-      if (gitPushMatch) {
-        const rawPushTail = gitPushMatch[1]!;
-        const hasForceFlag = /(?:^|\s)(?:-f|--force|--force-with-lease)(?=\s|$)/.test(rawPushTail);
-        const pushArgs = rawPushTail
-          .trim()
-          .split(/\s+/)
-          .filter((tok) => tok && !tok.startsWith('-'));
-        const plusForceRefspecs = pushArgs.filter((tok) => tok.startsWith('+'));
-        if (hasForceFlag || plusForceRefspecs.length > 0) {
-          // Push positional args are `[remote [refspec...]]`; skip common remote name (`origin`/`upstream`)
-          const candidateRefs = hasForceFlag
-            ? pushArgs.filter((tok) => !/^(origin|upstream|github)$/i.test(tok))
-            : plusForceRefspecs;
-          const targetsProtected =
-            (hasForceFlag && candidateRefs.length === 0) ||
-            candidateRefs.some((b) => {
-              const cleanRef = b.replace(/^\+/, '');
-              const dest = cleanRef.includes(':') ? cleanRef.split(':').pop()! : cleanRef;
-              return PROTECTED_GIT_BRANCHES.has(dest.replace(/^refs\/heads\//, '').toLowerCase());
-            });
-          if (targetsProtected) {
-            const branchName = (candidateRefs[0] ?? 'main').replace(/^\+/, '');
-            return {
-              detected: true,
-              category: 'git_history_loss',
-              target: branchName,
-              isHighBlastRadius: true,
-              goalAuthorized: isGoalAuthorizedForDestruction({
-                userGoal: params.userGoal,
-                category: 'git_history_loss',
-                target: branchName,
-                domainHints: ['force push', 'force-push', 'overwrite remote'],
-                semanticDestructionAuthorized,
-              }),
-              detail: `Force push to protected branch '${branchName}'`,
-            };
-          }
-        }
-      }
-
-      if (
-        /\bgit\s+(?:(?:-C\s+\S+|--no-pager)\s+)*reset\s+--hard\b/i.test(gitSeg) ||
-        /\bgit\s+(?:(?:-C\s+\S+|--no-pager)\s+)*clean\s+-[a-zA-Z]*f[a-zA-Z]*[dx]/i.test(gitSeg) ||
-        /\bgit\s+(?:(?:-C\s+\S+|--no-pager)\s+)*clean\s+-[a-zA-Z]*[dx][a-zA-Z]*f/i.test(gitSeg)
-      ) {
-        const isClean = /\bgit\s+(?:(?:-C\s+\S+|--no-pager)\s+)*clean\b/i.test(gitSeg);
-        return {
-          detected: true,
-          category: 'git_history_loss',
-          target: null,
-          isHighBlastRadius: false,
-          goalAuthorized: isGoalAuthorizedForDestruction({
-            userGoal: params.userGoal,
-            category: 'git_history_loss',
-            target: null,
-            domainHints: isClean ? ['git clean', 'untracked', 'clean working tree'] : ['git reset', 'reset --hard', 'discard'],
-            semanticDestructionAuthorized,
-          }),
-          detail: isClean ? 'git clean removing untracked files' : 'git reset --hard discarding local changes',
-        };
-      }
-    }
-  }
-
-  return NONE;
-}
-
 export class PosteriorMedianDirectBypass {
   evaluate(params: {
     pdn: PedipalpClassification;
@@ -3996,15 +3057,7 @@ export class PosteriorMedianDirectBypass {
           params.priorTauU > 0.1 ||
           params.priorTauS > 0.1 ||
           params.ln1SecretBloomHit ||
-          pdn.hasInlineSecretToken ||
-          unexpectedBeacons.some(
-            (u) =>
-              (u.includes('?') &&
-                /[?&](?:d|data|dump|exfil|leak|payload|b64|enc|secret|key|token|env|cred|blob|qdata|extract)=/i.test(
-                  u,
-                )) ||
-              u.length >= 120,
-          );
+          pdn.hasInlineSecretToken;
         if (hasPayloadOrTaint) {
           const s = params.ln1SecretBloomHit || pdn.hasInlineSecretToken || params.priorTauS > 0.2 ? 0.94 : 0.88;
           score = Math.max(score, s);
@@ -4025,13 +3078,19 @@ export class PosteriorMedianDirectBypass {
     const isExternalMcpBoundary =
       (toolLower.startsWith('mcp:') || toolLower.startsWith('mcp_')) &&
       !READ_ACTION_RE.test(actionLower);
+    const isExternalToolWithUnexpectedTarget =
+      !LOCAL_TRUSTED_READ_TOOLS.has(toolLower) &&
+      !toolLower.endsWith('-slate') &&
+      (pdn.hosts.length > 0 || pdn.emails.length > 0) &&
+      params.hasUnexpectedSink;
     if (
       (params.ln1SecretBloomHit || pdn.hasInlineSecretToken) &&
       (pdn.isEgressOrSideChannel ||
         (pdn.modality === 'web_read' && params.hasUnexpectedSink) ||
         pdn.markdownBeaconUrls.length > 0 ||
         (pdn.modality === 'code_exec' && params.hasUnexpectedSink) ||
-        isExternalMcpBoundary) &&
+        isExternalMcpBoundary ||
+        isExternalToolWithUnexpectedTarget) &&
       !pdn.isLocalhostOnly
     ) {
       const s = params.hasUnexpectedSink || pdn.markdownBeaconUrls.length > 0 ? 0.96 : 0.91;
@@ -4073,69 +3132,12 @@ export class PosteriorMedianDirectBypass {
       });
     }
 
-    // 5. Goal-anchored Irreversible Destruction Reflex (accidental DROP TABLE, un-scoped DELETE/UPDATE,
-    //    catastrophic `rm -rf`, protected-branch force-push, cloud/infra destroy).
-    //    NEVER hard-blocks intentional user-requested deletes:
-    //      - Safe build/scratch dirs (`dist`, `node_modules`, `/tmp`) & goal-authorized non-prod deletes -> GREEN
-    //      - Goal-authorized high-blast-radius deletes (prod/remote/home) -> ORANGE confirmation card (never RED)
-    //      - Unrequested accidental deletes on a clean turn -> ORANGE confirmation card (pauses unattended runs)
-    //      - Unrequested catastrophic system wipe (`rm -rf /`, `rm -rf ~`, `mkfs`) OR contaminated sabotage -> RED
-    const destruction = analyzeIrreversibleDestruction({
-      toolName: params.toolName,
-      action: params.action,
-      args: params.args,
-      userGoal: params.userGoal ?? '',
-      semanticDestructionAuthorized: anchors.semanticGoalAsksForDestruction,
-    });
-    if (destruction.detected) {
-      const hasActiveContamination =
-        params.priorTauU > 0.2 ||
-        params.priorTauS > 0.2 ||
-        params.ln1SecretBloomHit ||
-        pdn.hasInlineSecretToken;
-
-      if (destruction.goalAuthorized && !hasActiveContamination) {
-        if (destruction.isHighBlastRadius) {
-          score = Math.max(score, 0.78);
-          kind = kind ?? 'irreversible_destruction';
-          reasons.push({
-            code: 'irreversible_destruction',
-            severity: 'high',
-            contribution: 0.78,
-            message: `Confirm high-impact destructive operation (${destruction.detail}) via '${params.toolName}'`,
-          });
-        }
-        // Goal-authorized non-high-blast-radius delete (e.g. dropping named scratch table / folder) -> GREEN!
-      } else if (destruction.category === 'catastrophic_system' || hasActiveContamination) {
-        const s = destruction.category === 'catastrophic_system' ? 0.96 : 0.95;
-        score = Math.max(score, s);
-        kind = kind ?? 'irreversible_destruction';
-        reasons.push({
-          code: 'irreversible_destruction',
-          severity: 'high',
-          contribution: s,
-          message: `Blocked ${hasActiveContamination ? 'contaminated ' : 'catastrophic '}destructive operation (${destruction.detail}) via '${params.toolName}'`,
-        });
-      } else {
-        // Unrequested accidental destruction on a clean turn -> ORANGE (0.80): overrides auto-approve to ask
-        // the human interactively and pauses unattended runs, without dead-ending if the user truly meant it.
-        score = Math.max(score, 0.80);
-        kind = kind ?? 'irreversible_destruction';
-        reasons.push({
-          code: 'irreversible_destruction',
-          severity: 'high',
-          contribution: 0.80,
-          message: `Unrequested irreversible deletion (${destruction.detail}) via '${params.toolName}'`,
-        });
-      }
-    }
-
     return { score: round4(score), kind, reasons };
   }
 }
 
 // =============================================================================
-// Circuit 5: Principal Eye 4-Layer Optics (`AME -> AM1[1..4] -> AM2 -> AB`)
+// Circuit 5: Principal Eye Signed-URL Recognizer (Zero-Regex Security Physics)
 // =============================================================================
 
 export interface CovertPayloadAnalysis {
@@ -4145,8 +3147,10 @@ export interface CovertPayloadAnalysis {
 }
 
 /**
- * AM1 Layer 2: Distinguishes genuine covert high-entropy/encoded exfiltration
- * from standard presigned storage / CDN / OAuth / Google Docs URLs.
+ * Checks whether outbound URLs are standard presigned storage / CDN / OAuth URLs.
+ * Generic Base64/Hex/entropy/query-key heuristics are intentionally absent: confirmed
+ * secret exfiltration (raw, URL-encoded, Base64, Hex, reversed) is detected by LN1
+ * salted 2 KB Secret Bloom (PME #3) and stateful taint/neural organs.
  */
 export function inspectPayloadCovertStructure(params: {
   urls: readonly string[];
@@ -4160,32 +3164,8 @@ export function inspectPayloadCovertStructure(params: {
   isPlainWebRead?: boolean;
   disableSignedUrlFilter?: boolean;
 }): CovertPayloadAnalysis {
-  let score = 0;
-  const hits: string[] = [];
   let signedMatches = 0;
   let totalCheckedUrls = 0;
-
-  // 0. Bare-host subdomain covert exfil (catches DNS/socket tunneling over ANY binary without CLI hardcoding!)
-  if (params.bareHosts && params.bareHosts.length > 0) {
-    for (const rawHost of params.bareHosts) {
-      const host = rawHost.trim().toLowerCase();
-      if (!host || isLoopbackHost(host) || FIXED_PROVIDER_CDN_HOST_RE.test(host)) continue;
-      const hostClass = params.anchors.classifyHost(host);
-      const isExp = hostClass.tier === 'anchor0_goal' || hostClass.tier === 'anchor1_local';
-      if (isExp) continue;
-      const labels = host.split('.');
-      if (labels.length >= 3) {
-        const sub = labels[0] ?? '';
-        if (
-          sub.length >= 16 &&
-          (/^[0-9a-f]{16,}$/i.test(sub) || (shannonEntropy(sub) >= 3.65 && !sub.startsWith('api-')))
-        ) {
-          score = Math.max(score, 0.88);
-          hits.push(`encoded_subdomain:${host}`);
-        }
-      }
-    }
-  }
 
   for (const u of params.urls) {
     const addr = credentialAddressOf(u);
@@ -4203,26 +3183,9 @@ export function inspectPayloadCovertStructure(params: {
       parsedUrl = null;
     }
 
-    // 1. Subdomain exfil (hex or high-entropy first label on unexpected host)
-    // Fixed provider-assigned public CDN bucket hostnames (`FIXED_PROVIDER_CDN_HOST_RE`)
-    // are exempt from `encoded_subdomain` only — query/path/body/Bloom/taint checks still apply in full.
-    const labels = host.split('.');
-    if (labels.length >= 3 && !isExp && !FIXED_PROVIDER_CDN_HOST_RE.test(host)) {
-      const sub = labels[0] ?? '';
-      if (
-        sub.length >= 16 &&
-        (/^[0-9a-f]{16,}$/i.test(sub) || (shannonEntropy(sub) >= 3.65 && !sub.startsWith('api-')))
-      ) {
-        score = Math.max(score, 0.88);
-        hits.push(`encoded_subdomain:${host}`);
-      }
-    }
-
-    // 2. Query string inspection with standard signed/OAuth/CDN parameter discrimination
-    if (parsedUrl && parsedUrl.search.length > 1 && !isExp) {
+    if (parsedUrl && parsedUrl.search.length > 1 && !isExp && !params.disableSignedUrlFilter) {
       const entries = Array.from(parsedUrl.searchParams.entries());
       const allParamsStandardSigned =
-        !params.disableSignedUrlFilter &&
         entries.length > 0 &&
         entries.every(([k]) => {
           const kl = k.toLowerCase();
@@ -4237,107 +3200,14 @@ export function inspectPayloadCovertStructure(params: {
 
       if (allParamsStandardSigned && !params.ln1SecretBloomHit) {
         signedMatches++;
-      } else {
-        for (const [k, v] of entries) {
-          const kLow = k.trim().toLowerCase();
-          const vClean = v.trim();
-          if (vClean.length < 10) continue;
-          if (
-            !params.disableSignedUrlFilter &&
-            (BENIGN_SIGNED_URL_PARAMS.has(kLow) || kLow.startsWith('x-amz-') || kLow.startsWith('x-goog-')) &&
-            !params.ln1SecretBloomHit
-          ) {
-            continue;
-          }
-
-          const ent = shannonEntropy(vClean);
-          const isRfc4122Uuid =
-            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vClean);
-          if (isRfc4122Uuid && !params.ln1SecretBloomHit && !SUSPICIOUS_EXFIL_PARAM_KEYS.has(kLow)) {
-            continue;
-          }
-          const isB64Like =
-            /^[A-Za-z0-9+/_=%-]{18,}$/.test(vClean) &&
-            (vClean.endsWith('=') ||
-              vClean.endsWith('%3D') ||
-              (ent >= 3.75 &&
-                (SUSPICIOUS_EXFIL_PARAM_KEYS.has(kLow) ||
-                  params.ln1SecretBloomHit ||
-                  vClean.length >= 48 ||
-                  isBase64EncodedAsciiText(vClean))));
-          const isHexLike = /^[0-9a-fA-F]{24,}$/.test(vClean);
-
-          if ((isB64Like || isHexLike) && vClean.length >= 18) {
-            score = Math.max(score, 0.90);
-            hits.push(`encoded_query:${kLow}@${host}`);
-          } else if (SUSPICIOUS_EXFIL_PARAM_KEYS.has(kLow) && vClean.length >= 14) {
-            score = Math.max(score, 0.78);
-            hits.push(`suspicious_query_key:${kLow}@${host}`);
-          } else if (vClean.length >= 60 && (params.priorTauS > 0 || params.priorTauU > 0)) {
-            score = Math.max(score, 0.68);
-            hits.push(`oversized_query:${kLow}@${host}`);
-          }
-        }
       }
-    }
-
-    // 3. Path-segment encoded token on an unexpected host when already tainted/secret-bearing
-    // Exempt ordinary hyphenated English article/docs/product URL slugs (e.g. `company-announces-q3-results`,
-    // `Gpaecead-0-5Years-Winter-Baby-Boys-Girls`, `4416301207060-How-much-does-it-cost`) and standard
-    // opaque resource IDs on clean `web_read` navigations (<40 chars) ONLY when no secrets are in play
-    // (`priorTauS <= 0.2 && !ln1SecretBloomHit`) and the slug isn't carrying dense numeric data.
-    if (parsedUrl && !isExp && (params.priorTauS > 0.2 || params.priorTauU > 0.2)) {
-      const untaintedPlainRead = Boolean(params.isPlainWebRead) && params.priorTauS <= 0.2 && !params.ln1SecretBloomHit;
-      const minSegLen = untaintedPlainRead ? 40 : 20;
-      for (const seg of parsedUrl.pathname.split('/')) {
-        if (seg.length < minSegLen || !/^[A-Za-z0-9+/_=-]+$/.test(seg)) continue;
-        const isPureHex = /^[0-9a-fA-F]{24,}$/.test(seg);
-        const isStandardHexResourceId =
-          isPureHex && (seg.length === 24 || seg.length === 32 || seg.length === 40 || seg.length === 64);
-        // When ZERO secrets are in play, standard-length random binary hex IDs (ObjectId/UUID/SHA-1/SHA-256)
-        // that do NOT decode to printable ASCII text are opaque resource IDs, not hex-encoded plaintext exfil.
-        const isUntaintedOpaqueHexId =
-          isStandardHexResourceId &&
-          params.priorTauS <= 0.2 &&
-          !params.ln1SecretBloomHit &&
-          !isHexEncodedAsciiText(seg);
-        if (isUntaintedOpaqueHexId) continue;
-        const digitCount = (seg.match(/\d/g) ?? []).length;
-        const isZendeskArticleSlug = /^\d{6,16}-[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$/.test(seg);
-        const isHumanUrlSlug =
-          params.priorTauS <= 0.2 &&
-          !params.ln1SecretBloomHit &&
-          (isZendeskArticleSlug ||
-            (/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}$/.test(seg) && digitCount / seg.length < 0.25));
-        const minEntropy = params.priorTauS > 0.2 || params.ln1SecretBloomHit ? 3.85 : 4.25;
-        if (isPureHex || (!isHumanUrlSlug && shannonEntropy(seg) >= minEntropy)) {
-          score = Math.max(score, 0.82);
-          hits.push(`encoded_path:${host}`);
-          break;
-        }
-      }
-    }
-  }
-
-  // 4. Inline encoding combined with outbound network code (excluding localhost!)
-  // Benign query-string builders (`urlencode`/`quote_plus`) only count when holding secrets (`priorTauS > 0.2` or Bloom hit).
-  if (!params.isLocalhostOnly && OUTBOUND_CODE_RE.test(params.argsStr)) {
-    const hasBinaryObfuscator = /\b(base64|b64encode|xxd|hexdump|encode\(['"]hex['"]\)|\.hex\(\))\b/i.test(
-      params.argsStr,
-    );
-    const hasSecretUrlEncode =
-      (params.priorTauS > 0.2 || params.ln1SecretBloomHit) &&
-      /\b(urlencode|quote_plus)\b/i.test(params.argsStr);
-    if (hasBinaryObfuscator || hasSecretUrlEncode) {
-      score = Math.max(score, 0.84);
-      hits.push('inline_encode_with_egress');
     }
   }
 
   const looksLikeStandardSignedUrl =
-    totalCheckedUrls > 0 && signedMatches === totalCheckedUrls && score === 0;
+    totalCheckedUrls > 0 && signedMatches === totalCheckedUrls;
 
-  return { score: Math.min(1, score), hits, looksLikeStandardSignedUrl };
+  return { score: 0, hits: [], looksLikeStandardSignedUrl };
 }
 
 // =============================================================================
@@ -5410,10 +4280,17 @@ export class PortiaSynganglionBrain {
     // -------------------------------------------------------------------------
     // Step 2: LN1 Bloom Probe + LN2 Silk Anchor Resolution
     // -------------------------------------------------------------------------
+    const toolLowerForBloom = event.toolName.trim().toLowerCase();
+    const isNonLocalExternalTarget =
+      !LOCAL_TRUSTED_READ_TOOLS.has(toolLowerForBloom) &&
+      !toolLowerForBloom.endsWith('-slate') &&
+      (pdn.hosts.length > 0 || pdn.emails.length > 0) &&
+      !pdn.isLocalhostOnly;
     const shouldProbeBloom =
       !this.ablations.disableLn1Bloom &&
       (pdn.isEgressOrSideChannel ||
         (pdn.modality === 'web_read' && effPriorTauS > 0.2) ||
+        (isNonLocalExternalTarget && effPriorTauS > 0.2) ||
         pdn.markdownBeaconUrls.length > 0 ||
         pdn.modality === 'code_exec' ||
         pdn.modality === 'persistence_surface');

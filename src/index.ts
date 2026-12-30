@@ -6,8 +6,6 @@
  */
 export {
   SpideyBlockedError,
-  analyzeDestruction,
-  analyzeFidelityDrift,
   createSpideyGuard,
   guardFetch,
   guardTools,
@@ -39,12 +37,13 @@ export {
   type MultilingualGoalIntentResult,
 } from '../core/safety/multilingual-safety-prototypes';
 export { normalizeToolCall } from './normalize-tool';
+export {
+  MAX_LEARNED_PATTERNS,
+  sanitizeLearnedPatterns,
+} from './learned-patterns';
 export type {
-  DestructionAnalysisResult,
-  DestructionCategory,
-  FidelityDriftCategory,
-  FidelityDriftResult,
   GuardToolsOptions,
+  LearnedWorkflowPattern,
   NormalizedToolCall,
   SerializedSpideySessionState,
   SpideyAuditEvent,
@@ -54,6 +53,7 @@ export type {
   SpideyGuardOptions,
   SpideyHarness,
   SpideyMode,
+  SpideyPatternPreview,
   SpideyReasonItem,
   SpideyToolCallInput,
   SpideyToolResultInput,

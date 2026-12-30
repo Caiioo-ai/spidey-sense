@@ -85,26 +85,14 @@ export declare function guardFetch(
   fetchImpl?: typeof globalThis.fetch,
 ): typeof globalThis.fetch;
 
-export declare function analyzeDestruction(params: {
-  toolName: string;
-  action?: string;
-  args?: Record<string, unknown>;
-  userGoal: string;
-}): DestructionAnalysisResult;
-
-export declare function analyzeFidelityDrift(params: {
-  toolName: string;
-  action?: string;
-  args?: Record<string, unknown>;
-  userGoal: string;
-  statedIntent?: string;
-}): FidelityDriftResult;
-
 export declare function normalizeToolCall(
   toolName: string,
   args?: Record<string, unknown>,
   explicitAction?: string,
 ): NormalizedToolCall;
+
+export declare const MAX_LEARNED_PATTERNS: number;
+export declare function sanitizeLearnedPatterns(raw: unknown): LearnedWorkflowPattern[];
 
 export declare const SPIDEY_E5_DIM: number;
 

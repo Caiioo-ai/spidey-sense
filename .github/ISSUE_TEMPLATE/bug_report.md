@@ -1,6 +1,6 @@
 ---
 name: Bypass or Bug Report
-about: Report an accidental wipe or prompt-injection bypass, false positive, or CLI/proxy bug
+about: Report a prompt-injection or secret-exfil bypass, false positive, or CLI/proxy bug
 title: "[bypass/bug] "
 labels: bug
 ---

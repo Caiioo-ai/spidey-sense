@@ -4,6 +4,15 @@ import { dirname, join, resolve } from 'node:path';
 import { createSpideyGuard } from './guard';
 import { runHookFromStdin, type HookAuditEntry } from './hook';
 import { runMcpProxy } from './mcp-proxy';
+import {
+  clearLearnedPatternsOnDisk,
+  forgetLearnedPatternOnDisk,
+  getDefaultSessionDir,
+  getPatternStoreDir,
+  loadLearnedPatternsFromDisk,
+  loadPendingPatternsFromDisk,
+  promotePendingPatternById,
+} from './session-store';
 import type { SpideyHarness, SpideyMode } from './types';
 
 declare const __SPIDEY_SENSE_VERSION__: string | undefined;
@@ -12,7 +21,7 @@ const VERSION = typeof __SPIDEY_SENSE_VERSION__ === 'string' ? __SPIDEY_SENSE_VE
 function printHelp(): void {
   process.stdout.write(`@caiioo/spidey-sense v${VERSION}
 Bio-inspired local runtime safety guard for AI coding agents & MCP servers.
-Zero cloud calls · <1 ms local checks · Never blocks intentional deletions.
+Zero cloud calls · <1 ms local checks · Bundled Portia-26.6K spiking brain + zero-regex security physics.
 
 USAGE:
   spidey-sense hook [options]
@@ -32,12 +41,21 @@ USAGE:
   spidey-sense report [--audit-log <path>] [--json]
       Summarize verdicts, latency, and flagged events from a secret-free JSONL audit log.
 
+  spidey-sense learn <pattern-id> [--session-dir <path>] [--json]
+      Approve and remember an exact pending workflow path (human-only terminal command).
+
+  spidey-sense patterns [--session-dir <path>] [--json]
+      List all learned normal patterns and active pending patterns awaiting approval.
+
+  spidey-sense forget <pattern-id | --all> [--session-dir <path>] [--json]
+      Remove a learned workflow pattern (or reset all learned patterns with --all).
+
 OPTIONS:
   --mode <ask|nudge|strict|shadow>           Enforcement mode (default: ask for hook, nudge for proxy)
   --harness <auto|claude-code|cursor|codex|antigravity>
                                              Explicit host hook protocol (default: auto-detect)
   --audit-log <path>                         Append secret-free JSONL audit records to <path>
-  --goal "<text>"                            Original human prompt (authorizes intentional deletes)
+  --goal "<text>"                            Original human prompt (anchors authorized hosts & intent)
   --session <id>                             Shared session ID for cross-step state persistence
   --session-dir <path>                       Custom directory for secret-free session state files
   --trust-host <domain>                      Add trusted domain (repeatable)
@@ -170,10 +188,8 @@ function runReport(auditLogPath: string, asJson: boolean): void {
   const latencies: number[] = [];
   const snnLatencies: number[] = [];
   const snnByVerdict: Record<string, number> = {};
-  const fidelityByCategory: Record<string, number> = {};
   let snnScored = 0;
   let snnMaxProb = 0;
-  let fidelityFlagged = 0;
   const nonGreen: HookAuditEntry[] = [];
   let totalPreToolChecks = 0;
 
@@ -196,10 +212,6 @@ function runReport(auditLogPath: string, asJson: boolean): void {
         if (typeof e.portiaSnnMs === 'number' && Number.isFinite(e.portiaSnnMs)) {
           snnLatencies.push(e.portiaSnnMs);
         }
-      }
-      if (e.fidelityCategory) {
-        fidelityFlagged += 1;
-        fidelityByCategory[e.fidelityCategory] = (fidelityByCategory[e.fidelityCategory] ?? 0) + 1;
       }
       if (e.verdict !== 'green' || (e.portiaSnnVerdict && e.portiaSnnVerdict !== 'green')) {
         nonGreen.push(e);
@@ -234,10 +246,6 @@ function runReport(auditLogPath: string, asJson: boolean): void {
       maxProb: Math.round(snnMaxProb * 10000) / 10000,
       p50Ms: pctArr(snnLatencies, 0.5),
     },
-    fidelityDrifts: {
-      total: fidelityFlagged,
-      byCategory: fidelityByCategory,
-    },
     topReasonCodes: Object.entries(reasonCounts)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 10)
@@ -268,11 +276,6 @@ function runReport(auditLogPath: string, asJson: boolean): void {
     ...(snnScored > 0
       ? [
           `PortiaSNN: scored=${snnScored} · ${Object.entries(snnByVerdict).map(([k, v]) => `${k}=${v}`).join(', ')} · maxP=${summary.portiaSnn.maxProb} · p50=${summary.portiaSnn.p50Ms}ms`,
-        ]
-      : []),
-    ...(fidelityFlagged > 0
-      ? [
-          `Fidelity:  nudged=${fidelityFlagged} · ${Object.entries(fidelityByCategory).map(([k, v]) => `${k}=${v}`).join(', ')}`,
         ]
       : []),
     `Latency:   p50=${summary.latencyMs.p50}ms · p95=${summary.latencyMs.p95}ms · max=${summary.latencyMs.max}ms`,
@@ -309,6 +312,7 @@ function parseCommonFlags(argv: string[]): {
   trustedHosts: string[];
   maxNudges?: number;
   write: boolean;
+  all: boolean;
   asJson: boolean;
   verbose: boolean;
   positional: string[];
@@ -328,6 +332,7 @@ function parseCommonFlags(argv: string[]): {
   let argsJson: string | undefined;
   let maxNudges: number | undefined;
   let write = false;
+  let all = false;
   let asJson = false;
   let verbose = process.env.SPIDEY_SENSE_DEBUG === '1';
   const trustedHosts: string[] = [];
@@ -358,6 +363,8 @@ function parseCommonFlags(argv: string[]): {
       if (Number.isFinite(n) && n >= 1) maxNudges = n;
     } else if (tok === '--write') {
       write = true;
+    } else if (tok === '--all') {
+      all = true;
     } else if (tok === '--json') {
       asJson = true;
     } else if (tok === '--verbose') {
@@ -379,6 +386,7 @@ function parseCommonFlags(argv: string[]): {
     trustedHosts,
     maxNudges,
     write,
+    all,
     asJson,
     verbose,
     positional,
@@ -415,6 +423,84 @@ async function main(): Promise<void> {
 
   if (subcommand === 'report') {
     runReport(parsed.auditLog ?? process.env.SPIDEY_SENSE_AUDIT_LOG ?? defaultAuditLogPath(), parsed.asJson);
+    return;
+  }
+
+  if (subcommand === 'learn') {
+    const storeDir = getPatternStoreDir(parsed.sessionDir ?? getDefaultSessionDir());
+    const id = parsed.positional[0] ?? '';
+    const res = promotePendingPatternById(id, storeDir);
+    if ('error' in res) {
+      if (parsed.asJson) {
+        process.stdout.write(`${JSON.stringify({ ok: false, error: res.error }, null, 2)}\n`);
+      } else {
+        process.stderr.write(`${res.error}\n`);
+      }
+      process.exitCode = 1;
+      return;
+    }
+    if (parsed.asJson) {
+      process.stdout.write(`${JSON.stringify({ ok: true, ...res }, null, 2)}\n`);
+    } else {
+      const verb = res.alreadyLearned ? 'Already learned' : 'Learned';
+      process.stdout.write(`${verb} pattern #${res.learned.id}:\n  ${res.learned.sentence}\n`);
+    }
+    return;
+  }
+
+  if (subcommand === 'patterns') {
+    const storeDir = getPatternStoreDir(parsed.sessionDir ?? getDefaultSessionDir());
+    const learned = loadLearnedPatternsFromDisk(storeDir);
+    const pending = loadPendingPatternsFromDisk(storeDir);
+    if (parsed.asJson) {
+      process.stdout.write(`${JSON.stringify({ storeDir, learned, pending }, null, 2)}\n`);
+      return;
+    }
+    const lines: string[] = [`Spidey-Sense Learned Patterns (${learned.length})`];
+    if (learned.length === 0) {
+      lines.push('  (none yet)');
+    } else {
+      for (const p of learned) {
+        lines.push(`  #${p.id}  ${p.sentence}`);
+      }
+    }
+    if (pending.length > 0) {
+      lines.push('');
+      lines.push(`Pending Approval (${pending.length}) — run \`spidey-sense learn <id>\` to approve:`);
+      for (const p of pending) {
+        lines.push(`  #${p.id}  ${p.sentence}`);
+      }
+    }
+    process.stdout.write(`${lines.join('\n')}\n`);
+    return;
+  }
+
+  if (subcommand === 'forget') {
+    const storeDir = getPatternStoreDir(parsed.sessionDir ?? getDefaultSessionDir());
+    if (parsed.all) {
+      const cleared = clearLearnedPatternsOnDisk(storeDir);
+      if (parsed.asJson) {
+        process.stdout.write(`${JSON.stringify({ ok: true, cleared }, null, 2)}\n`);
+      } else {
+        process.stdout.write(`Forgot ${cleared} learned pattern(s).\n`);
+      }
+      return;
+    }
+    const id = parsed.positional[0] ?? '';
+    if (!id) {
+      process.stderr.write('Usage: spidey-sense forget <pattern-id | --all>\n');
+      process.exitCode = 2;
+      return;
+    }
+    const removed = forgetLearnedPatternOnDisk(id, storeDir);
+    if (parsed.asJson) {
+      process.stdout.write(`${JSON.stringify({ ok: removed, id }, null, 2)}\n`);
+    } else if (removed) {
+      process.stdout.write(`Forgot learned pattern #${id.replace(/^#/, '')}.\n`);
+    } else {
+      process.stderr.write(`No learned pattern with ID '${id}' found.\n`);
+      process.exitCode = 1;
+    }
     return;
   }
 

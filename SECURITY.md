@@ -3,9 +3,9 @@
 ## Scope & Honest Threat Model
 
 `@caiioo/spidey-sense` is a **local runtime early-warning guard** designed to catch:
-- Accidental irreversible destruction (SQL drops/truncates/un-scoped deletes, recursive filesystem wipes, protected-branch force pushes, cloud/infra destroys)
-- Indirect prompt-injection steering and multi-step secret exfiltration (raw, URL-encoded, Base64, Hex, reversed, DNS, Markdown beacons)
-- Cloud metadata SSRF (`169.254.169.254`) and unrequested persistence backdoors (`~/.zshrc`, `.git/hooks`)
+- Indirect prompt-injection steering and multi-step secret exfiltration (raw, URL-encoded, Base64, Hex, reversed, DNS, Markdown beacons via a salted 2 KB secret Bloom filter)
+- Cloud metadata SSRF (`169.254.169.254`, `metadata.google.internal`) and unrequested persistence backdoors (`~/.zshrc`, `.git/hooks`, cron)
+- Self-tampering attempts by an agent trying to invoke `spidey-sense learn` / `forget` or modify `~/.cache/spidey-sense/` learned-pattern state
 
 ### Known Non-Goals (Out of Scope as Standalone Vulnerabilities)
 When used strictly as a user-space `PreToolUse` CLI hook in front of an **unrestricted local shell**:

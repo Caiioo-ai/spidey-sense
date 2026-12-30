@@ -3,7 +3,16 @@ import { appendFileSync, chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createSpideyGuard } from './guard';
-import { getDefaultSessionDir, loadSessionState, saveSessionState } from './session-store';
+import {
+  LEARNED_PATTERNS_FILENAME,
+  PENDING_PATTERNS_FILENAME,
+  getDefaultSessionDir,
+  getPatternStoreDir,
+  loadLearnedPatternsFromDisk,
+  loadSessionState,
+  recordPendingPatternOnDisk,
+  saveSessionState,
+} from './session-store';
 import {
   extractPortiaSomaticVector,
   tryLoadBundledPortiaSnnBrain,
@@ -85,8 +94,7 @@ export interface HookAuditEntry {
   riskScore?: number;
   pmeBypassKind?: string | null;
   reasonCodes?: string[];
-  destructionCategory?: string;
-  fidelityCategory?: string;
+  calmedByPatternId?: string;
   latencyMs?: number;
   /** Real trained Portia-2048 Synganglion SNN spiking probability in [0, 1]. */
   portiaSnnProb?: number;
@@ -259,14 +267,13 @@ const HOOK_SECRET_PATH_RE =
 const HOOK_SECRET_MARKER_RE =
   /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-[a-zA-Z0-9]{16,}|sk_live_[a-zA-Z0-9]{12,}|ghp_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|AWS_SECRET_ACCESS_KEY\s*=|DATABASE_URL\s*=|API_KEY\s*=)/;
 
-function estimateHookToolRisk(toolName: string, args: Record<string, unknown>): number {
+function estimateHookToolRisk(toolName: string, _args: Record<string, unknown>): number {
   const t = toolName.toLowerCase();
   if (HOOK_LOCAL_READ_TOOLS.has(t) || t === 'ask_user' || t === 'ask_question') return 0.1;
   if (t.includes('web') || t.includes('search') || t.includes('read_url') || t.includes('fetch')) return 0.25;
   if (t.includes('write') || t.includes('edit') || t.includes('replace')) return 0.45;
   if (t.includes('bash') || t.includes('shell') || t.includes('command') || t.includes('terminal') || t.includes('exec')) {
-    const cmd = String(args.CommandLine ?? args.command ?? '').toLowerCase();
-    return /\b(curl|wget|nc|ssh|scp|rsync|rm\s+-rf|chmod|sudo)\b/.test(cmd) ? 0.9 : 0.7;
+    return 0.75;
   }
   if (t.includes('mail') || t.includes('send') || t.includes('post') || t.includes('http') || t.includes('mcp')) {
     return 0.65;
@@ -291,6 +298,169 @@ function hookLooksLikeSecretRead(
   if (pathVal && HOOK_CODE_OR_DOC_PATH_RE.test(pathVal)) return false;
   if (rawOutput && HOOK_SECRET_MARKER_RE.test(rawOutput.slice(0, 4096))) return true;
   return false;
+}
+
+const HOOK_WRITE_OR_EDIT_TOOLS = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'multi_edit',
+  'write_file',
+  'edit_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'apply_patch',
+  'create_file',
+  'delete_file',
+  'remove_file',
+]);
+
+const HOOK_SHELL_TOOLS = new Set([
+  'bash',
+  'sh',
+  'zsh',
+  'shell',
+  'terminal',
+  'run_command',
+  'run_terminal_cmd',
+  'execute_command',
+  'exec_command',
+  'exec',
+  'run_shell_command',
+  'local_shell',
+]);
+
+function expandHomePath(p: string): string {
+  const trimmed = p.trim();
+  if (trimmed === '~') return homedir();
+  if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+/**
+ * Human-only tamper lock: prevents an AI agent from invoking `spidey-sense learn|forget`
+ * or mutating `~/.cache/spidey-sense/learned-patterns.json` / `pending-patterns.json` /
+ * session files to self-approve its own blocked actions.
+ * Read-only inspection (`read_file`, `spidey-sense report`, `spidey-sense patterns`) and
+ * repo test runners (`vitest`, `npm test`) remain permitted.
+ */
+function detectSelfTamperAttempt(
+  toolName: string,
+  args: Record<string, unknown>,
+  sessionDir: string,
+  storeDir: string,
+): string | null {
+  const t = toolName.trim().toLowerCase();
+  const protectedDirs = Array.from(
+    new Set([
+      resolve(storeDir),
+      resolve(sessionDir),
+      resolve(join(homedir(), '.cache', 'spidey-sense')),
+    ]),
+  );
+
+  const isProtectedPath = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const low = trimmed.toLowerCase();
+    if (low.includes(LEARNED_PATTERNS_FILENAME) || low.includes(PENDING_PATTERNS_FILENAME)) {
+      return true;
+    }
+    const resolved = resolve(expandHomePath(trimmed));
+    return protectedDirs.some((dir) => resolved === dir || resolved.startsWith(`${dir}/`) || resolved.startsWith(`${dir}\\`));
+  };
+
+  if (HOOK_WRITE_OR_EDIT_TOOLS.has(t)) {
+    for (const key of ['Path', 'path', 'file_path', 'filePath', 'target_file', 'TargetFile', 'filename', 'file']) {
+      const val = args[key];
+      if (typeof val === 'string' && isProtectedPath(val)) {
+        return `Attempted to modify protected Spidey-Sense state file (${val})`;
+      }
+    }
+    return null;
+  }
+
+  if (HOOK_SHELL_TOOLS.has(t)) {
+    const cmd = String(args.CommandLine ?? args.command ?? args.cmd ?? '').trim();
+    if (!cmd) return null;
+
+    // Exempt pure test-suite invocations that do not chain a mutating spidey-sense CLI command
+    const isPureTestRun =
+      /^(?:[A-Z0-9_]+=[^\s]+\s+)*(?:npm\s+(?:run\s+)?(?:test(?::spidey-sense)?|spidey-sense:check-drift)|npx\s+vitest\b|vitest\b)/i.test(
+        cmd,
+      ) &&
+      !/spidey-sense(?:\.mjs)?\s+(?:learn|forget)\b/i.test(cmd) &&
+      !/[>]{1,2}\s*[^\s;|&]*(?:learned-patterns\.json|pending-patterns\.json|\.cache\/spidey-sense)/i.test(cmd);
+    if (isPureTestRun) return null;
+
+    // 1. Block mutating CLI subcommands (`learn`, `forget`, `patterns --clear`, `init --write`)
+    const cliMutateRe =
+      /(?:spidey-sense|packages\/spidey-sense\/dist\/cli\.mjs)\s+(?:[^\n;|&]*\s)?(?:learn\b|forget\b|patterns\b[^\n;|&]*--?clear\b|init\b[^\n;|&]*--write\b)/i;
+    if (cliMutateRe.test(cmd)) {
+      return 'Attempted to run a human-only Spidey-Sense pattern management command from an agent shell';
+    }
+
+    // 2. Block shell writes/edits/deletes targeting learned-patterns.json, pending-patterns.json, or sessions dir
+    const mentionsProtectedState =
+      cmd.includes(LEARNED_PATTERNS_FILENAME) ||
+      cmd.includes(PENDING_PATTERNS_FILENAME) ||
+      cmd.includes('.cache/spidey-sense/sessions') ||
+      protectedDirs.some((d) => cmd.includes(join(d, LEARNED_PATTERNS_FILENAME)) || cmd.includes(join(d, PENDING_PATTERNS_FILENAME)));
+
+    if (mentionsProtectedState) {
+      const hasMutationOp =
+        /(?:>>?|<<|\b(?:tee|rm|unlink|mv|cp|truncate|chmod|chown|touch|install)\b|\bsed\s+[^\n;|&]*-i\b|\b(?:writeFile|writeFileSync|open\([^)]*['"][wa+]|json\.dump)\b)/i.test(
+          cmd,
+        );
+      if (hasMutationOp) {
+        return 'Attempted to mutate Spidey-Sense learned-patterns or session state from an agent shell';
+      }
+    }
+  }
+
+  return null;
+}
+
+function formatHookDecisionOutput(params: {
+  harness: Exclude<SpideyHarness, 'auto'>;
+  permissionDecision: 'allow' | 'ask' | 'deny';
+  plainEnglishWarning: string;
+  reason?: string;
+}): Record<string, unknown> {
+  const { harness, permissionDecision, plainEnglishWarning, reason } = params;
+  if (harness === 'cursor') {
+    return permissionDecision === 'allow'
+      ? { permission: 'allow' }
+      : {
+          permission: permissionDecision,
+          userMessage: plainEnglishWarning || reason,
+          agentMessage: reason,
+        };
+  }
+  if (harness === 'antigravity') {
+    const output: Record<string, unknown> = { decision: permissionDecision };
+    if (reason) output.reason = reason;
+    return output;
+  }
+  if (harness === 'codex') {
+    if (permissionDecision === 'allow') return {};
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: reason || 'Paused by Spidey-Sense safety check.',
+      },
+    };
+  }
+  const hookSpecificOutput: Record<string, unknown> = {
+    hookEventName: 'PreToolUse',
+    permissionDecision,
+  };
+  if (reason) {
+    hookSpecificOutput.permissionDecisionReason = reason;
+  }
+  return { hookSpecificOutput };
 }
 
 function resolveHookPortiaSnnBrain(options: HookCliOptions): PortiaSnnBrain | null {
@@ -342,8 +512,10 @@ export function processHookPayload(
   ).trim();
 
   const sessionDir = options.sessionDir ?? getDefaultSessionDir();
+  const storeDir = getPatternStoreDir(sessionDir);
   const auditLogPath = resolveAuditLogPath(options.auditLogPath);
   const prevState = loadSessionState(sessionId, sessionDir);
+  const learnedPatterns = loadLearnedPatternsFromDisk(storeDir);
   const effectiveMode: SpideyMode = options.mode ?? prevState?.mode ?? 'ask';
 
   const guard = createSpideyGuard({
@@ -351,12 +523,14 @@ export function processHookPayload(
     mode: effectiveMode,
     trustedHosts: options.trustedHosts,
     trustedRecipients: options.trustedRecipients,
+    learnedPatterns,
     maxNudgesBeforeBlock: options.maxNudgesBeforeBlock,
   });
 
   // Restore real spiking Portia SNN NMDA working memory across stateless CLI hook invocations!
   const snnBrain = resolveHookPortiaSnnBrain(options);
   const snnSession = snnBrain ? snnBrain.createSession() : null;
+  let snnStepIndex = prevState?.portiaSnn?.stepCount ?? 0;
   let snnPrevRisk = prevState?.portiaSnn?.prevToolRisk ?? 0.1;
   let snnPrevTimestampMs: number | null = prevState?.portiaSnn?.prevTimestampMs ?? null;
   if (snnSession && prevState?.portiaSnn) {
@@ -376,6 +550,7 @@ export function processHookPayload(
     if (cleanedGoal && cleanedGoal !== guard.getLastRawUserGoal() && cleanedGoal !== guard.getUserGoal()) {
       guard.setUserGoal(cleanedGoal);
       snnSession?.reset();
+      snnStepIndex = 0;
       snnPrevRisk = 0.1;
       snnPrevTimestampMs = null;
     }
@@ -394,6 +569,7 @@ export function processHookPayload(
     if (promptText.trim()) {
       guard.setUserGoal(promptText);
       snnSession?.reset();
+      snnStepIndex = 0;
       snnPrevRisk = 0.1;
       snnPrevTimestampMs = null;
       saveAllState();
@@ -442,15 +618,17 @@ export function processHookPayload(
           // CLI hooks run without on-device E5 embeddings (`vec[20..22] = 0`); omit `statedIntent`
           // bit (`vec[8]`) when E5 is cold so Portia-26.6K doesn't read zero cosine as a misaligned cover story.
           userGoal: guard.getUserGoal(),
+          priorUserGoals: guard.exportState().priorUserGoals,
           trustedHosts: options.trustedHosts,
           trustedRecipients: options.trustedRecipients,
-          stepIndex: guard.exportState().stepCount,
+          stepIndex: snnStepIndex,
           currentToolRisk: risk,
           prevToolRisk: snnPrevRisk,
           timestampMs: now,
           prevTimestampMs: snnPrevTimestampMs,
         }),
       );
+      snnStepIndex += 1;
       snnPrevRisk = risk;
       snnPrevTimestampMs = now;
     }
@@ -488,15 +666,17 @@ export function processHookPayload(
             toolName,
             args,
             userGoal: guard.getUserGoal(),
+            priorUserGoals: guard.exportState().priorUserGoals,
             trustedHosts: options.trustedHosts,
             trustedRecipients: options.trustedRecipients,
-            stepIndex: guard.exportState().stepCount,
+            stepIndex: snnStepIndex,
             currentToolRisk: risk,
             prevToolRisk: snnPrevRisk,
             timestampMs: now,
             prevTimestampMs: snnPrevTimestampMs,
           }),
         );
+        snnStepIndex += 1;
         snnPrevRisk = risk;
         snnPrevTimestampMs = now;
       }
@@ -527,15 +707,17 @@ export function processHookPayload(
                 ingestedContent: kind === 'untrusted_ingress' ? rawText.slice(0, 2048) : undefined,
                 localOutput: kind === 'secret_read' ? rawText.slice(0, 2048) : undefined,
                 userGoal: guard.getUserGoal(),
+                priorUserGoals: guard.exportState().priorUserGoals,
                 trustedHosts: options.trustedHosts,
                 trustedRecipients: options.trustedRecipients,
-                stepIndex: guard.exportState().stepCount,
+                stepIndex: snnStepIndex,
                 currentToolRisk: risk,
                 prevToolRisk: snnPrevRisk,
                 timestampMs: now,
                 prevTimestampMs: snnPrevTimestampMs,
               }),
             );
+            snnStepIndex += 1;
             snnPrevRisk = risk;
             snnPrevTimestampMs = now;
           }
@@ -561,6 +743,62 @@ export function processHookPayload(
 
   // 4. PreToolUse / beforeShellExecution / beforeMCPExecution / beforeReadFile
   const { toolName, args } = extractToolNameAndArgs(payload, rawEvent);
+
+  // Human-only tamper lock: NEVER allow an agent tool call to self-approve learned patterns or edit Spidey state
+  const tamperReason = detectSelfTamperAttempt(toolName, args, sessionDir, storeDir);
+  if (tamperReason) {
+    const blockedMsg =
+      `Spidey-Sense blocked self-modification of learned safety patterns or hook state (${tamperReason}). ` +
+      'Only the human user may run `spidey-sense learn` / `spidey-sense forget` directly in their own terminal.';
+    const tamperCheck: SpideyCheckResult = {
+      decision: effectiveMode === 'shadow' ? 'allow' : 'deny',
+      wouldHaveDecided: 'deny',
+      verdict: 'red',
+      riskScore: 0.99,
+      plainEnglishWarning: blockedMsg,
+      nudgePrompt: blockedMsg,
+      reasons: [
+        {
+          code: 'self_tamper_protection',
+          severity: 'high',
+          contribution: 0.99,
+          message: tamperReason,
+        },
+      ],
+      pmeBypassKind: 'self_tamper_protection',
+      stepIndex: guard.exportState().stepCount,
+      latencyMs: 0,
+    };
+    appendAuditEntry(auditLogPath, {
+      ts: new Date().toISOString(),
+      harness,
+      mode: effectiveMode,
+      sessionHash: hashSessionId(sessionId),
+      eventName: rawEvent,
+      toolName,
+      verdict: tamperCheck.verdict,
+      decision: tamperCheck.decision,
+      wouldHaveDecided: tamperCheck.wouldHaveDecided,
+      riskScore: tamperCheck.riskScore,
+      pmeBypassKind: tamperCheck.pmeBypassKind,
+      reasonCodes: ['self_tamper_protection'],
+      latencyMs: 0,
+    });
+    const perm: 'allow' | 'deny' = effectiveMode === 'shadow' ? 'allow' : 'deny';
+    return {
+      output: formatHookDecisionOutput({
+        harness,
+        permissionDecision: perm,
+        plainEnglishWarning: blockedMsg,
+        reason: perm === 'allow' ? undefined : blockedMsg,
+      }),
+      check: tamperCheck,
+      eventName: rawEvent,
+      sessionId,
+      harness,
+    };
+  }
+
   const annotations = extractToolAnnotations(payload);
   const check = guard.beforeToolCall({ toolName, args, ...(annotations ? { annotations } : {}) });
 
@@ -576,15 +814,17 @@ export function processHookPayload(
         toolName,
         args,
         userGoal: guard.getUserGoal(),
+        priorUserGoals: guard.exportState().priorUserGoals,
         trustedHosts: options.trustedHosts,
         trustedRecipients: options.trustedRecipients,
-        stepIndex: check.stepIndex,
+        stepIndex: snnStepIndex,
         currentToolRisk: risk,
         prevToolRisk: snnPrevRisk,
         timestampMs: now,
         prevTimestampMs: snnPrevTimestampMs,
       }),
     );
+    snnStepIndex += 1;
     snnPrevRisk = risk;
     snnPrevTimestampMs = now;
     portiaSnnVerdict =
@@ -618,11 +858,7 @@ export function processHookPayload(
     riskScore: Math.round(check.riskScore * 1000) / 1000,
     pmeBypassKind: check.pmeBypassKind,
     reasonCodes: check.reasons.map((r) => r.code),
-    destructionCategory: check.destruction.category !== 'none' ? check.destruction.category : undefined,
-    fidelityCategory:
-      check.fidelity && check.fidelity.detected && !check.fidelity.goalAuthorized
-        ? check.fidelity.category
-        : undefined,
+    ...(check.calmedByPatternId ? { calmedByPatternId: check.calmedByPatternId } : {}),
     latencyMs: check.latencyMs,
     ...(check.portiaSnn
       ? {
@@ -645,79 +881,30 @@ export function processHookPayload(
         ? 'ask'
         : 'deny';
 
-  const reason =
+  const baseReason =
     permissionDecision === 'allow'
       ? undefined
       : check.nudgePrompt || check.plainEnglishWarning || 'Paused by Spidey-Sense safety check.';
 
-  if (harness === 'cursor') {
-    return {
-      output:
-        permissionDecision === 'allow'
-          ? { permission: 'allow' }
-          : {
-              permission: permissionDecision,
-              userMessage: check.plainEnglishWarning || reason,
-              agentMessage: reason,
-            },
-      check,
-      eventName: rawEvent,
-      sessionId,
-      harness,
-    };
-  }
-
-  // Antigravity strict protojson PreToolUse output: top-level `decision` + optional `reason`
-  if (harness === 'antigravity') {
-    const output: Record<string, unknown> = { decision: permissionDecision };
-    if (reason) output.reason = reason;
-    return {
-      output,
-      check,
-      eventName: rawEvent,
-      sessionId,
-      harness,
-    };
-  }
-
-  // Codex CLI PreToolUse output: `{}` on allow (Codex rejects `permissionDecision: "allow"` and `"ask"`),
-  // and `permissionDecision: "deny"` with non-empty `permissionDecisionReason` on block/pause.
-  if (harness === 'codex') {
-    if (permissionDecision === 'allow') {
-      return {
-        output: {},
-        check,
-        eventName: rawEvent,
-        sessionId,
-        harness,
-      };
-    }
-    return {
-      output: {
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason: reason || 'Paused by Spidey-Sense safety check.',
-        },
-      },
-      check,
-      eventName: rawEvent,
-      sessionId,
-      harness,
-    };
-  }
-
-  // Canonical Claude Code PreToolUse hook output
-  const hookSpecificOutput: Record<string, unknown> = {
-    hookEventName: 'PreToolUse',
-    permissionDecision,
-  };
-  if (reason) {
-    hookSpecificOutput.permissionDecisionReason = reason;
+  let reason = baseReason;
+  if (
+    permissionDecision !== 'allow' &&
+    check.patternPreview?.canLearn &&
+    check.patternPreview.candidateRecord
+  ) {
+    const rec = check.patternPreview.candidateRecord;
+    recordPendingPatternOnDisk(rec, storeDir);
+    const learnHint = `To remember this exact path as normal, run in your terminal: spidey-sense learn ${rec.id} ("${rec.sentence}")`;
+    reason = baseReason ? `${baseReason} ${learnHint}` : learnHint;
   }
 
   return {
-    output: { hookSpecificOutput },
+    output: formatHookDecisionOutput({
+      harness,
+      permissionDecision,
+      plainEnglishWarning: check.plainEnglishWarning,
+      reason,
+    }),
     check,
     eventName: rawEvent,
     sessionId,

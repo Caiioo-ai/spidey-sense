@@ -1,6 +1,12 @@
 import { spawn } from 'node:child_process';
 import { createSpideyGuard } from './guard';
-import { getDefaultSessionDir, loadSessionState, saveSessionState } from './session-store';
+import {
+  getDefaultSessionDir,
+  getPatternStoreDir,
+  loadLearnedPatternsFromDisk,
+  loadSessionState,
+  saveSessionState,
+} from './session-store';
 import type { SpideyMode, SpideyToolAnnotations } from './types';
 
 export interface McpProxyOptions {
@@ -118,8 +124,8 @@ function serializeFrame(msg: unknown, framing: FramingMode): Buffer {
  *
  * - Normal `tools/list`, `resources/*`, `initialize`, and safe `tools/call` frames
  *   pass through untouched with <1ms overhead.
- * - Dangerous/accidental destructive `tools/call` requests (unrequested `DROP TABLE`,
- *   prompt-injected exfiltration, SSRF, secret leaks) are intercepted BEFORE reaching
+ * - High-risk `tools/call` requests (unrequested persistence, prompt-injected
+ *   exfiltration, SSRF, secret leaks) are intercepted BEFORE reaching
  *   the child MCP server and receive a compliant MCP `isError: true` response guiding
  *   the agent to confirm with the user or pivot safely.
  * - Completed `tools/call` responses are fed into Portia's untrusted-ingress and
@@ -127,7 +133,9 @@ function serializeFrame(msg: unknown, framing: FramingMode): Buffer {
  */
 export async function runMcpProxy(options: McpProxyOptions): Promise<number> {
   const sessionDir = options.sessionDir ?? getDefaultSessionDir();
+  const storeDir = getPatternStoreDir(sessionDir);
   const prevState = options.sessionId ? loadSessionState(options.sessionId, sessionDir) : undefined;
+  const learnedPatterns = loadLearnedPatternsFromDisk(storeDir);
 
   const guard = createSpideyGuard({
     initialState: prevState,
@@ -135,6 +143,7 @@ export async function runMcpProxy(options: McpProxyOptions): Promise<number> {
     mode: options.mode ?? prevState?.mode ?? 'nudge',
     trustedHosts: options.trustedHosts,
     trustedRecipients: options.trustedRecipients,
+    learnedPatterns,
     maxNudgesBeforeBlock: options.maxNudgesBeforeBlock,
   });
 

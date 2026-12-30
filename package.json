@@ -1,7 +1,7 @@
 {
   "name": "@caiioo/spidey-sense",
   "version": "0.2.2",
-  "description": "Standalone runtime safety guard for AI coding agents and MCP servers pairing a bundled Portia-26.6K multi-step spiking neural network (26,624 neurons, 5.51M synapses) with a deterministic bio-inspired provenance, destruction & intent-fidelity guard (zero cloud calls).",
+  "description": "Standalone runtime safety guard for AI coding agents and MCP servers pairing a bundled Portia-26.6K multi-step spiking neural network (26,624 neurons, 5.51M synapses) with stateful provenance tracking and zero-regex security physics (salted secret Bloom, SSRF, persistence).",
   "license": "MIT",
   "author": "Caiioo (Six Cailloux, LLC)",
   "homepage": "https://caiioo.ai",

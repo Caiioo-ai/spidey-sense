@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ ce076143c021
+// SYNCED FROM Caiioo-ai/Caiioo @ 0a3ae50dee3e
 // Upstream path: src/shared/untrusted-content.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!

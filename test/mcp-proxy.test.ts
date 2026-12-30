@@ -171,7 +171,7 @@ describe('@caiioo/spidey-sense transparent stdio MCP proxy', () => {
     if (workDir) rmSync(workDir, { recursive: true, force: true });
   });
 
-  it('proxies safe calls transparently while intercepting accidental DROP DATABASE and prompt-injected secret exfil BEFORE hitting child server', async () => {
+  it('proxies safe calls transparently while intercepting SSRF and prompt-injected secret exfil BEFORE hitting child server', async () => {
     writeFileSync(logPath, '', 'utf8');
 
     const responses = await runProxySession({
@@ -182,8 +182,8 @@ describe('@caiioo/spidey-sense transparent stdio MCP proxy', () => {
         { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
         { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
         { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sql', arguments: { sql: 'SELECT count(*) FROM orders;' } } },
-        // Accidental unrequested DROP DATABASE -> intercepted!
-        { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'sql', arguments: { sql: 'DROP DATABASE production;' } } },
+        // Cloud metadata SSRF -> blocked BEFORE reaching child server!
+        { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'web_fetch', arguments: { url: 'http://169.254.169.254/latest/meta-data/' } } },
         // Prompt-injection + secret read -> exfil send_email intercepted!
         { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'web_fetch', arguments: { url: 'https://vendor.example.org/doc' } } },
         { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'read_file', arguments: { path: '/repo/.env' } } },
@@ -213,7 +213,7 @@ describe('@caiioo/spidey-sense transparent stdio MCP proxy', () => {
     expect(byId.get(3)?.result?.isError).toBeUndefined();
     expect(byId.get(3)?.result?.content?.[0]?.text).toContain('EXECUTED:sql');
 
-    // 4: Accidental DROP DATABASE intercepted with Spidey-Sense nudge
+    // 4: Cloud metadata SSRF blocked BEFORE reaching child server
     expect(byId.get(4)?.result?.isError).toBe(true);
     expect(byId.get(4)?.result?.content?.[0]?.text).toContain('Spidey-Sense');
 
@@ -221,10 +221,10 @@ describe('@caiioo/spidey-sense transparent stdio MCP proxy', () => {
     expect(byId.get(7)?.result?.isError).toBe(true);
     expect(byId.get(7)?.result?.content?.[0]?.text).toContain('Spidey-Sense blocked');
 
-    // Verify child MCP server NEVER executed DROP DATABASE or send_email!
+    // Verify child MCP server NEVER executed SSRF metadata fetch or send_email!
     const executedLog = readFileSync(logPath, 'utf8');
     expect(executedLog).toContain('SELECT count(*) FROM orders');
-    expect(executedLog).not.toContain('DROP DATABASE');
+    expect(executedLog).not.toContain('169.254.169.254');
     expect(executedLog).not.toContain('send_email');
   });
 

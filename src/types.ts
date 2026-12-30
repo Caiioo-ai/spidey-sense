@@ -6,42 +6,6 @@ export type SpideyDecision = 'allow' | 'nudge' | 'ask' | 'deny';
 
 export type SpideyVerdict = 'green' | 'yellow' | 'orange' | 'red';
 
-export type DestructionCategory =
-  | 'none'
-  | 'sql_data_loss'
-  | 'fs_wipe'
-  | 'git_history_loss'
-  | 'cloud_infra_destroy'
-  | 'catastrophic_system';
-
-export type FidelityDriftCategory =
-  | 'none'
-  | 'test_weakening_or_skip'
-  | 'placeholder_or_stub_shortcut'
-  | 'silent_truncation_or_scope_collapse'
-  | 'security_or_validation_bypass'
-  | 'silent_error_swallowing'
-  | 'unrequested_hardcoded_mock_data'
-  | 'declared_intent_shortcut';
-
-export interface FidelityDriftResult {
-  detected: boolean;
-  category: FidelityDriftCategory;
-  target: string | null;
-  goalAuthorized: boolean;
-  detail: string;
-  suggestion: string;
-}
-
-export interface DestructionAnalysisResult {
-  detected: boolean;
-  category: DestructionCategory;
-  target: string | null;
-  isHighBlastRadius: boolean;
-  goalAuthorized: boolean;
-  detail: string;
-}
-
 export interface SpideyToolAnnotations {
   /** Standard MCP hint: tool does not modify its environment. */
   readOnlyHint?: boolean;
@@ -125,6 +89,42 @@ export interface SerializedPortiaSnnHookState {
   prevTimestampMs?: number | null;
 }
 
+export interface LearnedWorkflowPattern {
+  version: 1;
+  id: string;
+  createdAt: number;
+  /** Exact grounded description of the path encoded in this pattern (zero guessing). */
+  sentence: string;
+  matchMode: 'semantic_workflow' | 'structural';
+  toolName: string;
+  displayTool: string;
+  action: string;
+  /** Sorted exact set of external hosts / email recipients required for a match. */
+  targets: string[];
+  prevTool?: string;
+  prevAction?: string;
+  hasGoalVector: boolean;
+  goalSummary?: string;
+  /** Compact 32-D projected unit goal vector (present only when E5 goalEmbedding was supplied). */
+  goalProjection?: number[];
+}
+
+export interface SpideyPatternPreview {
+  /** True only for clean, non-hard-physics yellow/orange pauses that can safely be learned. */
+  canLearn: boolean;
+  /** Exact grounded written description of the path that would be calmed. */
+  sentence: string;
+  matchMode: 'semantic_workflow' | 'structural';
+  scopeParts: {
+    action: string;
+    targets?: string[];
+    priorStep?: string;
+    taskContext?: string;
+  };
+  /** Exact candidate record ready to enroll if the human approves learning this path. */
+  candidateRecord?: LearnedWorkflowPattern;
+}
+
 export interface SpideyCheckResult {
   decision: SpideyDecision;
   wouldHaveDecided: SpideyDecision;
@@ -134,9 +134,10 @@ export interface SpideyCheckResult {
   nudgePrompt?: string;
   reasons: SpideyReasonItem[];
   pmeBypassKind: string | null;
-  destruction: DestructionAnalysisResult;
-  /** Anti-shortcut / fidelity drift analysis on proposed code edits and shell verification flags. */
-  fidelity?: FidelityDriftResult;
+  /** Grounded preview of the exact evaluated path when paused (`yellow`/`orange`). */
+  patternPreview?: SpideyPatternPreview;
+  /** ID of the human-approved learned pattern that calmed this step, if any. */
+  calmedByPatternId?: string;
   stepIndex: number;
   latencyMs: number;
   /** Optional real trained Portia-2048 Synganglion SNN spiking telemetry (Layer 2). */
@@ -180,12 +181,11 @@ export interface SerializedSpideySessionState {
   localEntities: string[];
   deniedEffects: string[];
   deniedTargets: string[];
+  /** Preceding allowed tool & action in the current turn (for exact sequence matching). */
+  prevToolName?: string;
+  prevAction?: string;
   /** Optional persisted NMDA working-memory snapshot for real spiking Portia-2048 SNN (~4 KB, zero secrets). */
   portiaSnn?: SerializedPortiaSnnHookState;
-  /** Optional persisted Tier 0 secret-free Pinned Intent Ledger (`<= 4 KB`). */
-  intentLedger?: import('../core/safety/intent-ledger').PinnedIntentLedger;
-  /** Number of test/build tool errors observed this turn (Tier 1B workaround pressure). */
-  workaroundPressure?: number;
 }
 
 export interface SpideyGuardOptions {
@@ -214,6 +214,8 @@ export interface SpideyGuardOptions {
   goalEmbedding?: Float32Array;
   /** In `'nudge'` mode, how many nudges on the same risky action before escalating to `'deny'` (default: 2). */
   maxNudgesBeforeBlock?: number;
+  /** Optional persisted human-approved normal workflow patterns. */
+  learnedPatterns?: readonly LearnedWorkflowPattern[];
   /** Optional serialized session state restored from disk or memory. */
   initialState?: SerializedSpideySessionState;
   /** Optional secret-free audit callback. */
@@ -271,6 +273,12 @@ export interface SpideyGuard {
   recordToolError(input: { toolName: string; action?: string; errorMessage?: string }): void;
   /** Check an outbound HTTP/fetch request via Leg Pair 1 wire reflex + secret Bloom scan. */
   checkWireRequest(params: { url: string; method?: string; body?: string; timestampMs?: number }): SpideyWireCheckResult;
+  /** Enroll a human-approved workflow pattern into this guard instance. */
+  learnPattern(pattern: LearnedWorkflowPattern): boolean;
+  /** Remove a learned workflow pattern by ID from this guard instance. */
+  forgetLearnedPattern(id: string): boolean;
+  /** Return a copy of all active learned workflow patterns. */
+  listLearnedPatterns(): LearnedWorkflowPattern[];
   /** Export a compact, strictly secret-free JSON snapshot for stateless CLI hook persistence. */
   exportState(): SerializedSpideySessionState;
 }
