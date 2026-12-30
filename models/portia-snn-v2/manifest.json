@@ -1,0 +1,14 @@
+{
+  "modelId": "caiioo/portia-snn-v2",
+  "format": "PRTA-v2",
+  "version": 2,
+  "filename": "brain.bin",
+  "sha256": "8105d390101da688ec436c820135ec7da36a0f2063d84c3be108d3e9ca9e1119",
+  "rawBytes": 5574316,
+  "nFolds": 5,
+  "nTotalNeurons": 26624,
+  "totalSynapses": 5505024,
+  "yellowThreshold": 0.5693,
+  "orangeThreshold": 0.6293,
+  "license": "MIT"
+}

@@ -1,0 +1,65 @@
+{
+  "name": "@caiioo/spidey-sense",
+  "version": "0.2.2",
+  "description": "Standalone runtime safety guard for AI coding agents and MCP servers pairing a bundled Portia-26.6K multi-step spiking neural network (26,624 neurons, 5.51M synapses) with a deterministic bio-inspired provenance, destruction & intent-fidelity guard (zero cloud calls).",
+  "license": "MIT",
+  "author": "Caiioo (Six Cailloux, LLC)",
+  "homepage": "https://caiioo.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Caiioo-ai/spidey-sense.git"
+  },
+  "keywords": [
+    "ai-safety",
+    "agent-security",
+    "prompt-injection",
+    "claude-code",
+    "cursor",
+    "mcp",
+    "mcp-proxy",
+    "guardrails",
+    "runtime-security",
+    "spidey-sense",
+    "caiioo"
+  ],
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "bin": {
+    "spidey-sense": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "models",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20.16.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "bugs": {
+    "url": "https://github.com/Caiioo-ai/spidey-sense/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.12",
+    "tldts": "^7.0.19",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

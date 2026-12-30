@@ -1,0 +1,15 @@
+@caiioo/spidey-sense
+Copyright (c) 2026 Caiioo (Six Cailloux, LLC)
+
+Code and bundled weights in this repository are licensed under the MIT License (see LICENSE).
+
+================================================================================
+Bundled Portia Synganglion SNN (`models/portia-snn-v2/brain.bin`, `portia-snn-v1`)
+================================================================================
+
+The bundled *Portia* Synganglion SNN binaries (`models/portia-snn-v2/brain.bin`,
+26,624 neurons; fallback `models/portia-snn-v1/brain.bin`, 2,048 neurons) are
+original MIT-licensed Caiioo recurrent spiking neural networks. They do NOT
+derive from electron-microscopy connectome data (no spider EM connectome exists
+yet). Background neuroanatomy references: Menda et al. (2014), Cross & Jackson
+(2011, 2017), Steinhoff et al. (2020, 2024), and Artiushin et al. (eLife 2026).

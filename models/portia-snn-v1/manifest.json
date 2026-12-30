@@ -1,0 +1,22 @@
+{
+  "modelId": "caiioo/portia-snn-v1",
+  "format": "PRTA-v1",
+  "filename": "brain.bin",
+  "bytes": 1965668,
+  "sha256": "649a811eb795677f6f956e25031a57110d053790cd1255be061c5ebf99990d85",
+  "architecture": {
+    "kind": "recurrent_spiking_snn",
+    "note": "Synthetic multi-step spiking architecture (not an EM connectome)",
+    "nNeurons": 2048,
+    "nEdges": 239529,
+    "nFolds": 5,
+    "inDim": 23,
+    "nSubsteps": 8,
+    "readoutStart": 2
+  },
+  "thresholds": {
+    "yellow": 0.5555,
+    "orange": 0.76
+  },
+  "license": "MIT"
+}
