@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ 55a502c323d5
+// SYNCED FROM Caiioo-ai/Caiioo @ 136abb1ed929
 // Upstream path: src/shared/prompt-landing-writes.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!

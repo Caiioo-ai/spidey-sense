@@ -189,6 +189,31 @@ export function clearLearnedPatternsOnDisk(storeDir = getPatternStoreDir()): num
   return learned.length;
 }
 
+export function dismissPendingPatternOnDisk(rawId: string, storeDir = getPatternStoreDir()): boolean {
+  const id = rawId.trim().replace(/^#/, '').toLowerCase();
+  if (!id) return false;
+  const pending = loadPendingPatternsFromDisk(storeDir);
+  const next = pending.filter((p) => p.id.toLowerCase() !== id);
+  if (next.length === pending.length) return false;
+  atomicWriteJson0600(join(storeDir, PENDING_PATTERNS_FILENAME), {
+    version: 1,
+    updatedAt: Date.now(),
+    patterns: next,
+  });
+  return true;
+}
+
+export function clearPendingPatternsOnDisk(storeDir = getPatternStoreDir()): number {
+  const pending = loadPendingPatternsFromDisk(storeDir);
+  if (pending.length === 0) return 0;
+  atomicWriteJson0600(join(storeDir, PENDING_PATTERNS_FILENAME), {
+    version: 1,
+    updatedAt: Date.now(),
+    patterns: [],
+  });
+  return pending.length;
+}
+
 function pruneStaleSessionsBestEffort(sessionDir: string): void {
   try {
     const files = readdirSync(sessionDir);

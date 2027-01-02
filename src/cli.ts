@@ -6,6 +6,8 @@ import { runHookFromStdin, type HookAuditEntry } from './hook';
 import { runMcpProxy } from './mcp-proxy';
 import {
   clearLearnedPatternsOnDisk,
+  clearPendingPatternsOnDisk,
+  dismissPendingPatternOnDisk,
   forgetLearnedPatternOnDisk,
   getDefaultSessionDir,
   getPatternStoreDir,
@@ -47,8 +49,11 @@ USAGE:
   spidey-sense patterns [--session-dir <path>] [--json]
       List all learned normal patterns and active pending patterns awaiting approval.
 
-  spidey-sense forget <pattern-id | --all> [--session-dir <path>] [--json]
-      Remove a learned workflow pattern (or reset all learned patterns with --all).
+  spidey-sense dismiss <pattern-id... | --all> [--session-dir <path>] [--json]
+      Clear one or more pending approval candidates (or all pending entries with --all).
+
+  spidey-sense forget <pattern-id... | --all> [--session-dir <path>] [--json]
+      Remove one or more learned (or pending) workflow patterns, or reset all learned patterns with --all.
 
 OPTIONS:
   --mode <ask|nudge|strict|shadow>           Enforcement mode (default: ask for hook, nudge for proxy)
@@ -466,12 +471,56 @@ async function main(): Promise<void> {
     }
     if (pending.length > 0) {
       lines.push('');
-      lines.push(`Pending Approval (${pending.length}) — run \`spidey-sense learn <id>\` to approve:`);
+      lines.push(
+        `Pending Approval (${pending.length}) — run \`spidey-sense learn <id>\` to approve or \`spidey-sense dismiss <id | --all>\` to clear:`,
+      );
       for (const p of pending) {
         lines.push(`  #${p.id}  ${p.sentence}`);
       }
     }
     process.stdout.write(`${lines.join('\n')}\n`);
+    return;
+  }
+
+  if (subcommand === 'dismiss') {
+    const storeDir = getPatternStoreDir(parsed.sessionDir ?? getDefaultSessionDir());
+    if (parsed.all) {
+      const cleared = clearPendingPatternsOnDisk(storeDir);
+      if (parsed.asJson) {
+        process.stdout.write(`${JSON.stringify({ ok: true, cleared }, null, 2)}\n`);
+      } else {
+        process.stdout.write(`Dismissed ${cleared} pending pattern(s).\n`);
+      }
+      return;
+    }
+    const ids = parsed.positional.map((s) => s.trim()).filter(Boolean);
+    if (ids.length === 0) {
+      process.stderr.write('Usage: spidey-sense dismiss <pattern-id... | --all>\n');
+      process.exitCode = 2;
+      return;
+    }
+    const dismissed: string[] = [];
+    const notFound: string[] = [];
+    for (const rawId of ids) {
+      const cleanId = rawId.replace(/^#/, '');
+      if (dismissPendingPatternOnDisk(rawId, storeDir)) {
+        dismissed.push(cleanId);
+      } else {
+        notFound.push(cleanId);
+      }
+    }
+    const ok = dismissed.length > 0 && notFound.length === 0;
+    if (parsed.asJson) {
+      process.stdout.write(`${JSON.stringify({ ok, dismissed, notFound }, null, 2)}\n`);
+    } else {
+      if (dismissed.length > 0) {
+        process.stdout.write(`Dismissed pending pattern(s): ${dismissed.map((d) => `#${d}`).join(', ')}.\n`);
+      }
+      if (notFound.length > 0) {
+        process.stderr.write(`No pending pattern found for ID(s): ${notFound.map((d) => `#${d}`).join(', ')}.\n`);
+      }
+    }
+    if (!ok) process.exitCode = 1;
     return;
   }
 
@@ -486,21 +535,50 @@ async function main(): Promise<void> {
       }
       return;
     }
-    const id = parsed.positional[0] ?? '';
-    if (!id) {
-      process.stderr.write('Usage: spidey-sense forget <pattern-id | --all>\n');
+    const ids = parsed.positional.map((s) => s.trim()).filter(Boolean);
+    if (ids.length === 0) {
+      process.stderr.write('Usage: spidey-sense forget <pattern-id... | --all>\n');
       process.exitCode = 2;
       return;
     }
-    const removed = forgetLearnedPatternOnDisk(id, storeDir);
-    if (parsed.asJson) {
-      process.stdout.write(`${JSON.stringify({ ok: removed, id }, null, 2)}\n`);
-    } else if (removed) {
-      process.stdout.write(`Forgot learned pattern #${id.replace(/^#/, '')}.\n`);
-    } else {
-      process.stderr.write(`No learned pattern with ID '${id}' found.\n`);
-      process.exitCode = 1;
+    const forgotLearned: string[] = [];
+    const dismissedPending: string[] = [];
+    const notFound: string[] = [];
+    for (const rawId of ids) {
+      const cleanId = rawId.replace(/^#/, '');
+      const removedLearned = forgetLearnedPatternOnDisk(rawId, storeDir);
+      const removedPending = dismissPendingPatternOnDisk(rawId, storeDir);
+      if (removedLearned) forgotLearned.push(cleanId);
+      if (removedPending) dismissedPending.push(cleanId);
+      if (!removedLearned && !removedPending) notFound.push(cleanId);
     }
+    const ok = (forgotLearned.length > 0 || dismissedPending.length > 0) && notFound.length === 0;
+    if (parsed.asJson) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            ok,
+            ...(ids.length === 1 ? { id: ids[0] } : {}),
+            forgotLearned,
+            dismissedPending,
+            notFound,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } else {
+      if (forgotLearned.length > 0) {
+        process.stdout.write(`Forgot learned pattern(s): ${forgotLearned.map((d) => `#${d}`).join(', ')}.\n`);
+      }
+      if (dismissedPending.length > 0) {
+        process.stdout.write(`Dismissed pending pattern(s): ${dismissedPending.map((d) => `#${d}`).join(', ')}.\n`);
+      }
+      if (notFound.length > 0) {
+        process.stderr.write(`No learned or pending pattern found for ID(s): ${notFound.map((d) => `#${d}`).join(', ')}.\n`);
+      }
+    }
+    if (!ok) process.exitCode = 1;
     return;
   }
 

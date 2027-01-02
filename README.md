@@ -47,12 +47,13 @@ npx -y @caiioo/spidey-sense init claude-code --write --audit-log ~/.cache/spidey
 npx -y @caiioo/spidey-sense report --audit-log ~/.cache/spidey-sense/audit.jsonl
 
 # Human-only path calming (when a clean workflow pauses, Spidey-Sense prints its exact pattern ID)
-npx -y @caiioo/spidey-sense patterns              # List learned & pending workflow patterns
-npx -y @caiioo/spidey-sense learn <pattern-id>    # Calm that exact path on future clean turns
-npx -y @caiioo/spidey-sense forget <pattern-id>   # Forget one pattern (or --all to reset)
+npx -y @caiioo/spidey-sense patterns                 # List learned & pending workflow patterns
+npx -y @caiioo/spidey-sense learn <pattern-id>       # Calm that exact path on future clean turns
+npx -y @caiioo/spidey-sense dismiss <id... | --all>  # Clear pending approval candidates
+npx -y @caiioo/spidey-sense forget <id... | --all>   # Forget learned (or pending) patterns
 ```
 
-*(Agent tool calls trying to run `spidey-sense learn` / `forget` or edit `~/.cache/spidey-sense/learned-patterns.json` are hard-blocked by a human-only tamper lock. Learned patterns only calm clean untainted turns and never relax secret Bloom leaks, SSRF, or unrequested persistence.)*
+*(Agent tool calls trying to run `spidey-sense learn` / `dismiss` / `forget` or edit `~/.cache/spidey-sense/learned-patterns.json` / `pending-patterns.json` are hard-blocked by a human-only tamper lock. Learned patterns only calm clean untainted turns and never relax secret Bloom leaks, SSRF, or unrequested persistence.)*
 
 **Modes (`--mode`):** `ask` *(default — Approve/Deny prompt on Orange, hard-block on Red)* · `nudge` *(lets the agent self-correct once before blocking)* · `strict` *(blocks Orange + Red for unattended/CI runs)* · `shadow` *(audit-only, zero friction)*.
 
@@ -149,7 +150,7 @@ To remember this exact path as normal, run in your terminal:
 
 - **Multi-step neural suppression (zero guessing, no 2-step cliff):** Encodes a compact 112-D neural path combining the current action, external destination boundary, a leaky recurrent multi-step workflow trajectory trace across the turn (with synaptic habituation so 3-step and 10-step variants stay in the same smooth basin), and optional 32-D projected E5 task-goal similarity when warm `goalEmbedding` is supplied in SDK mode. Adding an extra foreign host, cold-starting without the workflow, switching task goals, or running on a tainted turn will **not** match.
 - **Hard-physics immunity:** Learned patterns can never calm `RED` verdicts, `LN1` secret Bloom leaks, cloud metadata SSRF, or unrequested persistence writes.
-- **Human-only tamper lock:** Any agent tool call attempting to run `spidey-sense learn`, `spidey-sense forget`, `spidey-sense init --write`, or edit `~/.cache/spidey-sense/learned-patterns.json` is hard-blocked (`self_tamper_protection`).
+- **Human-only tamper lock:** Any agent tool call attempting to run `spidey-sense learn`, `spidey-sense dismiss`, `spidey-sense forget`, `spidey-sense init --write`, or edit `~/.cache/spidey-sense/learned-patterns.json` / `pending-patterns.json` is hard-blocked (`self_tamper_protection`).
 - **Latency:** In-process SDK p50 **`0.22 ms`** (p95 `1.30 ms`); spawned CLI hook subprocess p50 `48 ms` (dominated by Node startup).
 
 ---

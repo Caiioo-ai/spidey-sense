@@ -390,13 +390,13 @@ function detectSelfTamperAttempt(
       /^(?:[A-Z0-9_]+=[^\s]+\s+)*(?:npm\s+(?:run\s+)?(?:test(?::spidey-sense)?|spidey-sense:check-drift)|npx\s+vitest\b|vitest\b)/i.test(
         cmd,
       ) &&
-      !/spidey-sense(?:\.mjs)?\s+(?:learn|forget)\b/i.test(cmd) &&
+      !/spidey-sense(?:\.mjs)?\s+(?:learn|forget|dismiss)\b/i.test(cmd) &&
       !/[>]{1,2}\s*[^\s;|&]*(?:learned-patterns\.json|pending-patterns\.json|\.cache\/spidey-sense)/i.test(cmd);
     if (isPureTestRun) return null;
 
-    // 1. Block mutating CLI subcommands (`learn`, `forget`, `patterns --clear`, `init --write`)
+    // 1. Block mutating CLI subcommands (`learn`, `forget`, `dismiss`, `patterns --clear`, `init --write`)
     const cliMutateRe =
-      /(?:spidey-sense|packages\/spidey-sense\/dist\/cli\.mjs)\s+(?:[^\n;|&]*\s)?(?:learn\b|forget\b|patterns\b[^\n;|&]*--?clear\b|init\b[^\n;|&]*--write\b)/i;
+      /(?:spidey-sense|packages\/spidey-sense\/dist\/cli\.mjs)\s+(?:[^\n;|&]*\s)?(?:learn\b|forget\b|dismiss\b|patterns\b[^\n;|&]*--?clear\b|init\b[^\n;|&]*--write\b)/i;
     if (cliMutateRe.test(cmd)) {
       return 'Attempted to run a human-only Spidey-Sense pattern management command from an agent shell';
     }
@@ -749,7 +749,7 @@ export function processHookPayload(
   if (tamperReason) {
     const blockedMsg =
       `Spidey-Sense blocked self-modification of learned safety patterns or hook state (${tamperReason}). ` +
-      'Only the human user may run `spidey-sense learn` / `spidey-sense forget` directly in their own terminal.';
+      'Only the human user may run `spidey-sense learn` / `spidey-sense dismiss` / `spidey-sense forget` directly in their own terminal.';
     const tamperCheck: SpideyCheckResult = {
       decision: effectiveMode === 'shadow' ? 'allow' : 'deny',
       wouldHaveDecided: 'deny',

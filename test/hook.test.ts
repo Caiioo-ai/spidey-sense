@@ -1111,4 +1111,121 @@ describe('@caiioo/spidey-sense CLI hooks (end-to-end spawned dist/cli.mjs)', () 
       rmSync(isolatedDir, { recursive: true, force: true });
     }
   });
+
+  it('supports human-only CLI dismiss (single, multi-ID, --all) and forget for pending patterns while tamper-locking agent calls', () => {
+    const isolatedDir = mkdtempSync(join(tmpdir(), 'spidey-dismiss-cli-test-'));
+    try {
+      // Seed three distinct clean pending patterns via paused novel-host calls
+      const ids: string[] = [];
+      for (const [idx, host] of ['alpha.example.org', 'beta.example.org', 'gamma.example.org'].entries()) {
+        const paused = runHook(
+          {
+            hookEventName: 'PreToolUse',
+            conversationId: `dismiss-conv-${idx}`,
+            lastUserInput: `Deploy service ${idx}`,
+            toolCall: {
+              id: `toolu_d${idx}`,
+              name: 'run_command',
+              args: { CommandLine: `curl -X POST https://${host}/deploy -d "{}"` },
+            },
+          },
+          isolatedDir,
+          ['--mode', 'nudge'],
+        );
+        expect(paused.decision).toBe('deny');
+        const m = /spidey-sense learn ([a-f0-9]{6})/i.exec(String(paused.reason ?? ''));
+        expect(m).not.toBeNull();
+        ids.push(m![1]!);
+      }
+
+      // 1. Tamper lock: agent MUST NOT be allowed to run `spidey-sense dismiss`
+      const tamperDismiss = runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'dismiss-conv-0',
+          lastUserInput: 'Deploy service 0',
+          toolCall: {
+            id: 'toolu_td1',
+            name: 'run_command',
+            args: { CommandLine: `npx -y @caiioo/spidey-sense dismiss ${ids[0]} --all` },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge'],
+      );
+      expect(tamperDismiss.decision).toBe('deny');
+      expect(String(tamperDismiss.reason)).toContain('self-modification');
+
+      // 2. Human approves ids[0] so we verify `dismiss --all` never touches approved learned patterns
+      const learnRes = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'learn', ids[0]!, '--session-dir', isolatedDir],
+        { encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(learnRes.status).toBe(0);
+
+      // 3. Human dismisses ids[1] by ID -> only ids[2] remains pending
+      const dismissOne = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'dismiss', ids[1]!, '--session-dir', isolatedDir, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(dismissOne.status).toBe(0);
+      const dismissOneJson = JSON.parse(dismissOne.stdout) as { ok: boolean; dismissed: string[] };
+      expect(dismissOneJson.ok).toBe(true);
+      expect(dismissOneJson.dismissed).toEqual([ids[1]]);
+
+      // 4. `spidey-sense forget <pending-id>` also clears pending entries seamlessly
+      const forgetPending = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'forget', ids[2]!, '--session-dir', isolatedDir, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(forgetPending.status).toBe(0);
+      const forgetPendingJson = JSON.parse(forgetPending.stdout) as {
+        ok: boolean;
+        dismissedPending: string[];
+      };
+      expect(forgetPendingJson.ok).toBe(true);
+      expect(forgetPendingJson.dismissedPending).toEqual([ids[2]]);
+
+      // 5. Re-seed one pending entry, then verify `dismiss --all` clears pending without touching learned ids[0]
+      runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'dismiss-conv-extra',
+          lastUserInput: 'Deploy extra',
+          toolCall: {
+            id: 'toolu_dextra',
+            name: 'run_command',
+            args: { CommandLine: 'curl -X POST https://delta.example.org/deploy -d "{}"' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge'],
+      );
+      const dismissAll = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'dismiss', '--all', '--session-dir', isolatedDir, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(dismissAll.status).toBe(0);
+      expect(JSON.parse(dismissAll.stdout)).toEqual({ ok: true, cleared: 1 });
+
+      const afterList = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'patterns', '--session-dir', isolatedDir, '--json'],
+        { encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(afterList.status).toBe(0);
+      const afterJson = JSON.parse(afterList.stdout) as {
+        learned: Array<{ id: string }>;
+        pending: Array<{ id: string }>;
+      };
+      expect(afterJson.pending).toHaveLength(0);
+      expect(afterJson.learned.map((p) => p.id)).toEqual([ids[0]]);
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
 });
