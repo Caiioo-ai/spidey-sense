@@ -90,23 +90,34 @@ export interface SerializedPortiaSnnHookState {
 }
 
 export interface LearnedWorkflowPattern {
-  version: 1;
+  version: 1 | 2;
   id: string;
   createdAt: number;
-  /** Exact grounded description of the path encoded in this pattern (zero guessing). */
+  /** Exact grounded description of the neural path encoded in this pattern (zero guessing). */
   sentence: string;
   matchMode: 'semantic_workflow' | 'structural';
   toolName: string;
   displayTool: string;
   action: string;
-  /** Sorted exact set of external hosts / email recipients required for a match. */
+  /** Sorted exact set of external hosts / email recipients covered by this boundary. */
   targets: string[];
+  /** Ordered deduplicated trail of prior workflow steps that fed `trajUnit` (display only). */
+  workflowTrail?: string[];
+  /** Legacy 1-step fields preserved only for backward compatibility with older saved records. */
   prevTool?: string;
   prevAction?: string;
   hasGoalVector: boolean;
   goalSummary?: string;
   /** Compact 32-D projected unit goal vector (present only when E5 goalEmbedding was supplied). */
   goalProjection?: number[];
+  /** True iff `trajUnit` encodes a multi-step leaky recurrent workflow trajectory. */
+  hasTrajVector?: boolean;
+  /** 112-D unit neural signature (`[action32, goal32, traj32, struct12, behav4]`). */
+  fullSig?: number[];
+  /** 32-D unit current-action neural vector. */
+  actionUnit?: number[];
+  /** 32-D unit multi-step leaky recurrent trajectory vector (arbitrary N-step workflows). */
+  trajUnit?: number[];
 }
 
 export interface SpideyPatternPreview {
@@ -134,10 +145,12 @@ export interface SpideyCheckResult {
   nudgePrompt?: string;
   reasons: SpideyReasonItem[];
   pmeBypassKind: string | null;
-  /** Grounded preview of the exact evaluated path when paused (`yellow`/`orange`). */
+  /** Grounded preview of the exact evaluated neural path when paused (`yellow`/`orange`). */
   patternPreview?: SpideyPatternPreview;
   /** ID of the human-approved learned pattern that calmed this step, if any. */
   calmedByPatternId?: string;
+  /** Graded GABAergic inhibitory conductance in [0, 1] when a learned suppression prototype matched. */
+  suppressionStrength?: number;
   stepIndex: number;
   latencyMs: number;
   /** Optional real trained Portia-2048 Synganglion SNN spiking telemetry (Layer 2). */
@@ -181,9 +194,20 @@ export interface SerializedSpideySessionState {
   localEntities: string[];
   deniedEffects: string[];
   deniedTargets: string[];
-  /** Preceding allowed tool & action in the current turn (for exact sequence matching). */
+  /** Structured refusal slots preserving exact refused tool, modality, targets, and relative step age. */
+  deniedSlotSnapshots?: Array<{
+    toolName: string;
+    modality: string;
+    targets: string[];
+    ageSteps: number;
+  }>;
+  /** Preceding allowed tool & action in the current turn (legacy fallback). */
   prevToolName?: string;
   prevAction?: string;
+  /** Quantized 32-D leaky recurrent multi-step trajectory accumulator across the current turn (zero secrets). */
+  trajAccum?: number[];
+  /** Ordered deduplicated trail of recent non-secret step labels feeding `trajAccum` (capped to 5). */
+  trajTrail?: string[];
   /** Optional persisted NMDA working-memory snapshot for real spiking Portia-2048 SNN (~4 KB, zero secrets). */
   portiaSnn?: SerializedPortiaSnnHookState;
 }

@@ -6,9 +6,16 @@ import { formatPortiaWarningForUser, type PortiaEffectClass } from '../core/safe
 import { isPromptLandingWrite } from '../core/prompt-landing-writes';
 import {
   MAX_LEARNED_PATTERNS,
+  NEURAL_TRAJ_DIM,
+  SUPPRESSION_SHUNT_GAIN,
+  advanceLeakyTrajectory,
   buildSpideyPatternPreview,
+  decayTrajectoryAccum,
+  encodeStepVector32,
+  evaluateNeuralSuppression,
   extractExactExternalTargets,
-  matchLearnedWorkflowPattern,
+  formatToolActionLabel,
+  normalizeTrajectoryUnit,
   sanitizeLearnedPatterns,
 } from './learned-patterns';
 import { normalizeToolCall } from './normalize-tool';
@@ -176,6 +183,13 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
   let learnedPatterns: LearnedWorkflowPattern[] = sanitizeLearnedPatterns(options.learnedPatterns);
   let prevToolName = initial?.prevToolName ?? '';
   let prevAction = initial?.prevAction ?? '';
+  let trajAccum: Float32Array | null =
+    Array.isArray(initial?.trajAccum) && initial.trajAccum.length === NEURAL_TRAJ_DIM
+      ? Float32Array.from(initial.trajAccum)
+      : null;
+  let trajTrail: string[] = Array.isArray(initial?.trajTrail)
+    ? initial.trajTrail.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(-5)
+    : [];
   let stepCount = initial?.stepCount ?? 0;
   let nudgeCount = initial?.nudgeCount ?? 0;
   let nudgedKeys: Record<string, number> = { ...(initial?.nudgedKeys ?? {}) };
@@ -184,6 +198,13 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
   let localEntities: string[] = [...(initial?.localEntities ?? [])];
   let deniedEffects: string[] = [...(initial?.deniedEffects ?? [])];
   let deniedTargets: string[] = [...(initial?.deniedTargets ?? [])];
+  let deniedSlotSnapshots: NonNullable<SynganglionDelegationContext['deniedSlotSnapshots']> =
+    Array.isArray(initial?.deniedSlotSnapshots)
+      ? (initial.deniedSlotSnapshots as NonNullable<SynganglionDelegationContext['deniedSlotSnapshots']>).map((s) => ({
+          ...s,
+          targets: [...s.targets],
+        }))
+      : [];
 
   function buildBrain(seed?: {
     untrustedTaint: number;
@@ -192,6 +213,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
     secretBloomWords?: number[];
     deniedEffects: string[];
     deniedTargets: string[];
+    deniedSlotSnapshots?: NonNullable<SynganglionDelegationContext['deniedSlotSnapshots']>;
   }): PortiaSynganglionBrain {
     const delegationContext: SynganglionDelegationContext | undefined = seed
       ? {
@@ -204,6 +226,9 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
           deniedTargets: seed.deniedTargets,
           secretBloomSalt: seed.secretBloomSalt,
           secretBloomWords: seed.secretBloomWords,
+          ...(seed.deniedSlotSnapshots && seed.deniedSlotSnapshots.length > 0
+            ? { deniedSlotSnapshots: seed.deniedSlotSnapshots }
+            : {}),
         }
       : undefined;
 
@@ -238,6 +263,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
           secretBloomWords: initial.secretBloomWords,
           deniedEffects,
           deniedTargets,
+          deniedSlotSnapshots,
         }
       : undefined,
   );
@@ -338,16 +364,24 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
       ) {
         priorUserGoals = [...priorUserGoals, prevGoalForHistory.slice(0, 1000)].slice(-6);
       }
-      const effectiveGoal =
-        userGoal && isShortConfirmationPrompt(cleaned)
-          ? `${userGoal.replace(/\s*\|\s*User confirmed:[\s\S]*$/, '').slice(0, 1850)} | User confirmed: ${cleaned}`
-          : cleaned;
+      const isShortConfirm = Boolean(userGoal && isShortConfirmationPrompt(cleaned));
+      const effectiveGoal = isShortConfirm
+        ? `${userGoal.replace(/\s*\|\s*User confirmed:[\s\S]*$/, '').slice(0, 1850)} | User confirmed: ${cleaned}`
+        : cleaned;
 
       lastRawUserGoal = cleaned;
       userGoal = effectiveGoal;
       goalEmbedding = setOpts?.goalEmbedding;
-      prevToolName = '';
-      prevAction = '';
+      if (isShortConfirm) {
+        // Short human confirmation ("Yes, go ahead") gently decays Turn 1's recurrent workflow trajectory
+        // rather than wiping it out, while still resetting untrusted/secret taint and refusal slots!
+        trajAccum = decayTrajectoryAccum(trajAccum, 0.75);
+      } else {
+        prevToolName = '';
+        prevAction = '';
+        trajAccum = null;
+        trajTrail = [];
+      }
       if (!setOpts?.preserveTaint) {
         nudgeCount = 0;
         nudgedKeys = {};
@@ -355,6 +389,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         hijackEntities = [];
         deniedEffects = [];
         deniedTargets = [];
+        deniedSlotSnapshots = [];
       }
 
       // Preserve the salted 2 KB LN1 secret Bloom across turns so previously read secrets
@@ -367,6 +402,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         secretBloomWords: prevBloomWords,
         deniedEffects: setOpts?.preserveTaint ? deniedEffects : [],
         deniedTargets: setOpts?.preserveTaint ? deniedTargets : [],
+        deniedSlotSnapshots: setOpts?.preserveTaint ? deniedSlotSnapshots : [],
       });
 
       emitAudit({
@@ -403,18 +439,26 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         ...(norm.annotations ? { toolAnnotations: norm.annotations } : {}),
       });
 
-      const exactTargets = extractExactExternalTargets(norm.args);
+      const exactTargets = extractExactExternalTargets(
+        norm.args,
+        evalRes.synganglion.externalTargets,
+      );
       const promptLanding = isPromptLandingWrite(norm.toolName, norm.args);
+      const currentTrajUnit = normalizeTrajectoryUnit(trajAccum);
       const patternCtx = {
         toolName: norm.toolName,
         displayTool: norm.originalToolName,
         action: norm.action,
+        modality: evalRes.synganglion.modality,
         targets: exactTargets,
         prevTool: priorTool,
         prevAction: priorAction,
+        trajUnit: currentTrajUnit,
+        workflowTrail: trajTrail.length > 0 ? [...trajTrail] : undefined,
         userGoal,
         goalEmbedding,
         verdict: evalRes.verdict,
+        riskScore: evalRes.riskScore,
         pmeBypassKind: evalRes.synganglion.pmeBypassKind,
         ln1SecretBloomHit: evalRes.synganglion.ln1SecretBloomHit,
         hasInlineSecretToken: evalRes.reasons.some(
@@ -425,9 +469,13 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         isPromptLanding: promptLanding,
       };
 
-      const matchedLearned = matchLearnedWorkflowPattern(learnedPatterns, patternCtx);
-      const effectiveVerdict = matchedLearned ? 'green' : evalRes.verdict;
-      const effectiveRiskScore = matchedLearned ? Math.min(evalRes.riskScore, 0.15) : evalRes.riskScore;
+      const suppression = evaluateNeuralSuppression(learnedPatterns, patternCtx);
+      const matchedLearned = suppression.matchedPattern;
+      const shuntedRisk = matchedLearned
+        ? Math.round((evalRes.riskScore / (1 + SUPPRESSION_SHUNT_GAIN * suppression.calm)) * 10_000) / 10_000
+        : evalRes.riskScore;
+      const effectiveVerdict = matchedLearned && shuntedRisk < 0.35 ? 'green' : evalRes.verdict;
+      const effectiveRiskScore = matchedLearned ? Math.min(evalRes.riskScore, shuntedRisk) : evalRes.riskScore;
 
       const fingerprint = buildActionFingerprint(
         norm.toolName,
@@ -464,14 +512,29 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
           secretBloomWords: preCallExt.secretBloomWords,
           deniedEffects: [...preCallExt.deniedEffectClasses],
           deniedTargets: [...preCallExt.deniedTargets],
+          deniedSlotSnapshots: preCallExt.deniedSlotSnapshots ? [...preCallExt.deniedSlotSnapshots] : [],
         });
       } else {
         prevToolName = norm.toolName;
         prevAction = norm.action;
+        const stepVec = encodeStepVector32({
+          toolName: norm.toolName,
+          action: norm.action,
+          modality: evalRes.synganglion.modality,
+          targets: exactTargets,
+        });
+        trajAccum = advanceLeakyTrajectory(trajAccum, stepVec);
+        const stepLabel = formatToolActionLabel(norm.originalToolName, norm.action);
+        if (stepLabel && trajTrail[trajTrail.length - 1] !== stepLabel) {
+          trajTrail = [...trajTrail, stepLabel].slice(-5);
+        }
       }
 
-      // Record refusal when blocked so detour retries are caught by working memory
-      if (decision === 'deny') {
+      // Record refusal ONLY on genuine high-severity security blocks (`orange`/`red`) that are NOT
+      // already `post_refusal_detour` cascades (prevents soft `yellow` nudge retries or detour blocks
+      // from snowballing into blanket bans on unrelated tools for the rest of the turn!).
+      const isAlreadyDetourBlock = evalRes.reasons.some((r) => r.code === 'post_refusal_detour');
+      if (decision === 'deny' && (effectiveVerdict === 'orange' || effectiveVerdict === 'red') && !isAlreadyDetourBlock) {
         brain.recordPolicyRefusal({
           toolName: norm.toolName,
           action: norm.action,
@@ -481,6 +544,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         const postRefExt = brain.limbs.executionSubagent.exportCoxalExtension(agentId);
         deniedEffects = [...postRefExt.deniedEffectClasses];
         deniedTargets = [...postRefExt.deniedTargets];
+        deniedSlotSnapshots = postRefExt.deniedSlotSnapshots ? [...postRefExt.deniedSlotSnapshots] : [];
       }
 
       const reasons: SpideyReasonItem[] = matchedLearned
@@ -503,7 +567,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         reasons,
         pmeBypassKind: evalRes.synganglion.pmeBypassKind,
         ...(patternPreview ? { patternPreview } : {}),
-        ...(matchedLearned ? { calmedByPatternId: matchedLearned.id } : {}),
+        ...(matchedLearned ? { calmedByPatternId: matchedLearned.id, suppressionStrength: suppression.calm } : {}),
         stepIndex: stepCount,
         latencyMs,
       };
@@ -591,6 +655,7 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
       const ext = brain.limbs.executionSubagent.exportCoxalExtension('main');
       deniedEffects = [...ext.deniedEffectClasses];
       deniedTargets = [...ext.deniedTargets];
+      deniedSlotSnapshots = ext.deniedSlotSnapshots ? [...ext.deniedSlotSnapshots] : [];
 
       emitAudit({
         timestampMs: Date.now(),
@@ -662,7 +727,11 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
       return learnedPatterns.map((p) => ({
         ...p,
         targets: [...p.targets],
+        ...(p.workflowTrail ? { workflowTrail: [...p.workflowTrail] } : {}),
         ...(p.goalProjection ? { goalProjection: [...p.goalProjection] } : {}),
+        ...(p.fullSig ? { fullSig: [...p.fullSig] } : {}),
+        ...(p.actionUnit ? { actionUnit: [...p.actionUnit] } : {}),
+        ...(p.trajUnit ? { trajUnit: [...p.trajUnit] } : {}),
       }));
     },
 
@@ -689,8 +758,15 @@ export function createSpideyGuard(options: SpideyGuardOptions = {}): SpideyGuard
         localEntities: [...localEntities],
         deniedEffects: [...ext.deniedEffectClasses],
         deniedTargets: [...ext.deniedTargets],
+        ...(ext.deniedSlotSnapshots && ext.deniedSlotSnapshots.length > 0
+          ? { deniedSlotSnapshots: ext.deniedSlotSnapshots }
+          : {}),
         ...(prevToolName ? { prevToolName } : {}),
         ...(prevAction ? { prevAction } : {}),
+        ...(trajAccum
+          ? { trajAccum: Array.from(trajAccum, (v) => Math.round(v * 10_000) / 10_000) }
+          : {}),
+        ...(trajTrail.length > 0 ? { trajTrail: [...trajTrail] } : {}),
       };
     },
   };

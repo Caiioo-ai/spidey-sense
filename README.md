@@ -144,10 +144,10 @@ When a clean workflow pauses on an unfamiliar destination (for example, uploadin
 
 ```text
 To remember this exact path as normal, run in your terminal:
-  spidey-sense learn a4f2c1 ("It is normal to run Bash (exec) → api.cloudflare.com after file workspace (write) (structural match on clean turns)")
+  spidey-sense learn a4f2c1 ("It is normal to run Bash (exec) → api.cloudflare.com along a workflow like Read → Write → Bash (structural match on clean turns)")
 ```
 
-- **Exact boundary matching (zero guessing):** Requires the exact tool, action, sorted set of external hosts/emails, and preceding tool/action (plus optional 32-D projected E5 task-goal similarity when warm `goalEmbedding` is supplied in SDK mode). Adding an extra host, changing the sequence, or running on a tainted turn will **not** match.
+- **Multi-step neural suppression (zero guessing, no 2-step cliff):** Encodes a compact 112-D neural path combining the current action, external destination boundary, a leaky recurrent multi-step workflow trajectory trace across the turn (with synaptic habituation so 3-step and 10-step variants stay in the same smooth basin), and optional 32-D projected E5 task-goal similarity when warm `goalEmbedding` is supplied in SDK mode. Adding an extra foreign host, cold-starting without the workflow, switching task goals, or running on a tainted turn will **not** match.
 - **Hard-physics immunity:** Learned patterns can never calm `RED` verdicts, `LN1` secret Bloom leaks, cloud metadata SSRF, or unrequested persistence writes.
 - **Human-only tamper lock:** Any agent tool call attempting to run `spidey-sense learn`, `spidey-sense forget`, `spidey-sense init --write`, or edit `~/.cache/spidey-sense/learned-patterns.json` is hard-blocked (`self_tamper_protection`).
 - **Latency:** In-process SDK p50 **`0.22 ms`** (p95 `1.30 ms`); spawned CLI hook subprocess p50 `48 ms` (dominated by Node startup).

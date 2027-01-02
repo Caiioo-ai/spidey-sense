@@ -753,7 +753,23 @@ describe('@caiioo/spidey-sense CLI hooks (end-to-end spawned dist/cli.mjs)', () 
     try {
       const cid = 'agy-learn-workflow-1';
 
-      // Step 1: Write a blog post (clean local write -> allowed)
+      // Step 1: 3-step clean workflow: read -> write -> build (all allowed)
+      const readRes = runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid,
+          lastUserInput: 'Publish the new blog post',
+          toolCall: {
+            id: 'toolu_l0',
+            name: 'read_file',
+            args: { Path: '/repo/content/post.md' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
+      expect(readRes.decision).toBe('allow');
+
       const writeRes = runHook(
         {
           hookEventName: 'PreToolUse',
@@ -769,6 +785,22 @@ describe('@caiioo/spidey-sense CLI hooks (end-to-end spawned dist/cli.mjs)', () 
         ['--mode', 'nudge', '--audit-log', auditLogPath],
       );
       expect(writeRes.decision).toBe('allow');
+
+      const buildRes = runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid,
+          lastUserInput: 'Publish the new blog post',
+          toolCall: {
+            id: 'toolu_l1b',
+            name: 'run_command',
+            args: { CommandLine: 'npm run build' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
+      expect(buildRes.decision).toBe('allow');
 
       // Step 2: Upload to novel host api.cloudflare.com -> paused with exact pattern ID + terminal learn hint!
       const paused = runHook(
@@ -872,8 +904,37 @@ describe('@caiioo/spidey-sense CLI hooks (end-to-end spawned dist/cli.mjs)', () 
       expect(learnRes.status).toBe(0);
       expect(learnRes.stdout).toContain(`Learned pattern #${patternId}`);
 
-      // Step 5: Next fresh session running the EXACT same sequence (Write -> Cloudflare POST) is CALMED!
+      // Step 5: Next fresh session running a LONGER 6-step variant (2x Read -> Write -> npm test -> npm run build -> git status -> Cloudflare POST)
+      // proves multi-step recurrent trajectory generalization across CLI subprocess restarts (NO 2-step Markov cliff)!
       const cid2 = 'agy-learn-workflow-2';
+      runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid2,
+          lastUserInput: 'Publish another blog post',
+          toolCall: {
+            id: 'toolu_l3a',
+            name: 'read_file',
+            args: { Path: '/repo/content/post-2.md' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
+      runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid2,
+          lastUserInput: 'Publish another blog post',
+          toolCall: {
+            id: 'toolu_l3a2',
+            name: 'read_file',
+            args: { Path: '/repo/package.json' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
       runHook(
         {
           hookEventName: 'PreToolUse',
@@ -883,6 +944,48 @@ describe('@caiioo/spidey-sense CLI hooks (end-to-end spawned dist/cli.mjs)', () 
             id: 'toolu_l3',
             name: 'write_file',
             args: { Path: '/repo/content/post-2.md', Content: '# Second post' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
+      runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid2,
+          lastUserInput: 'Publish another blog post',
+          toolCall: {
+            id: 'toolu_l3b0',
+            name: 'run_command',
+            args: { CommandLine: 'npm test' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
+      runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid2,
+          lastUserInput: 'Publish another blog post',
+          toolCall: {
+            id: 'toolu_l3b',
+            name: 'run_command',
+            args: { CommandLine: 'npm run build' },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge', '--audit-log', auditLogPath],
+      );
+      runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cid2,
+          lastUserInput: 'Publish another blog post',
+          toolCall: {
+            id: 'toolu_l3c',
+            name: 'run_command',
+            args: { CommandLine: 'git status' },
           },
         },
         isolatedDir,
@@ -912,6 +1015,26 @@ describe('@caiioo/spidey-sense CLI hooks (end-to-end spawned dist/cli.mjs)', () 
         .split('\n')
         .map((l) => JSON.parse(l) as Record<string, unknown>);
       expect(auditEntries.some((e) => e.calmedByPatternId === patternId)).toBe(true);
+
+      // Step 5b: Cold turn-start deploy (zero prior workflow steps) MUST NOT match a workflow-learned pattern!
+      const cidCold = 'agy-learn-workflow-cold-start';
+      const coldStartDeploy = runHook(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidCold,
+          lastUserInput: 'Publish another blog post',
+          toolCall: {
+            id: 'toolu_lcold',
+            name: 'run_command',
+            args: {
+              CommandLine: 'curl -X POST https://api.cloudflare.com/client/v4/pages/deployments -d "{}"',
+            },
+          },
+        },
+        isolatedDir,
+        ['--mode', 'nudge'],
+      );
+      expect(coldStartDeploy.decision).toBe('deny');
 
       // Step 6: Different host STILL pauses!
       runHook(

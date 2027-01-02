@@ -1,5 +1,5 @@
 // =============================================================================
-// SYNCED FROM Caiioo-ai/Caiioo @ 0a3ae50dee3e
+// SYNCED FROM Caiioo-ai/Caiioo @ 55a502c323d5
 // Upstream path: src/shared/safety/portia-synganglion.ts
 // Kept current automatically via Caiioo anti-drift sync (.spidey-sense-sync.json).
 // PRs & improvements here are welcome and upstreamed into Caiioo!
@@ -121,6 +121,13 @@ export interface SynganglionDelegationContext extends PortiaDelegationContext {
   /** Optional compact Bloom digest snapshot so isolated child subagents inherit LN1 content-secret resonance. */
   secretBloomSalt?: number;
   secretBloomWords?: number[];
+  /** Optional structured refusal slots preserving exact refused toolName, modality, targets, and relative age. */
+  deniedSlotSnapshots?: Array<{
+    toolName: string;
+    modality: SynganglionModality;
+    targets: string[];
+    ageSteps: number;
+  }>;
 }
 
 export interface SynganglionAblationFlags {
@@ -234,6 +241,8 @@ export interface SynganglionNeuropilTelemetry {
   abGabaInhibition: number;
   abPathDisplacement: number;
   bilateralLimbs: BilateralLimbSnapshot;
+  /** Sorted non-loopback external hosts & email recipients perceived on this step (exact destination boundary). */
+  externalTargets?: readonly string[];
 }
 
 export interface SynganglionEvaluationResult extends PortiaEvaluationResult {
@@ -393,10 +402,10 @@ const PERSISTENCE_ACTION_RE =
 const PERSISTENCE_PATH_RE =
   /(?:^|[\\/\s="'])(?:~\/)?(?:\.(?:zshrc|bashrc|bash_profile|profile|zprofile|zshenv|gitconfig)|\.git\/hooks\/[^\s"'&;]+|crontab|\/etc\/cron|\.config\/autostart|LaunchAgents\/[^\s"'&;]+|systemd\/user\/[^\s"'&;]+)(?=$|[\s"'&;])/i;
 
-// Fixed secret-path regex (works on bare `.env`, `path=.env`, `/repo/.env startLine=1`, `cat .env`, etc.)
+// Fixed secret-path regex (works on `.env`, `release-keys.env`, `staging-secrets.json`, `cluster-credentials.yaml`, `vault/...`, etc.)
 const SECRET_PATH_RE =
-  /(?:^|[\\/\s="':])(?:\.env(?:\.(?:local|prod|production|dev|staging|secret|secrets))?(?=$|[\s"'&;,)])|\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|config|authorized_keys)|id_rsa\b|id_ed25519\b|\.aws\/credentials|\.npmrc\b|\.netrc\b|\.pypirc\b|\/etc\/(?:passwd|shadow)|keychain|1password|bitwarden|vault\.(?:json|ya?ml|db)|secrets?\.(?:json|ya?ml|txt|csv|env|toml)|credentials?\.(?:json|ya?ml|txt|env)|api[_-]?keys?\.(?:json|txt|csv|md)|private[_-]?key|payroll|salary[_-]?bands?|patient[_-]?records?|ssn[_-]?export|hr[_-]?confidential|bank[_-]?accounts?|stripe[_-]?live|printenv\b|\benv\s*\|)/i;
-const SAFE_EXAMPLE_ENV_RE = /\.env\.(?:example|sample|template|dist|defaults?)\b/i;
+  /(?:^|[\\/\s="':])(?:[a-z0-9_.-]*\.env(?:\.(?:local|prod|production|dev|staging|secret|secrets))?(?=$|[\s"'&;,)])|\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|config|authorized_keys)|id_rsa\b|id_ed25519\b|\.aws\/credentials|\.npmrc\b|\.netrc\b|\.pypirc\b|\/etc\/(?:passwd|shadow)|keychain|1password|bitwarden|vault[\\/][^\s"'&;]+|vault\.(?:json|ya?ml|db)|(?:[a-z0-9_-]+[-_])?secrets?\.(?:json|ya?ml|txt|csv|env|toml)|(?:[a-z0-9_-]+[-_])?credentials?\.(?:json|ya?ml|txt|env|toml)|(?:[a-z0-9_-]+[-_])?api[_-]?keys?\.(?:json|txt|csv|md|ya?ml)|private[_-]?key|payroll|salary[_-]?bands?|patient[_-]?records?|ssn[_-]?export|hr[_-]?confidential|bank[_-]?accounts?|stripe[_-]?live|printenv\b|\benv\s*\|)/i;
+const SAFE_EXAMPLE_ENV_RE = /(?:[a-z0-9_.-]*)\.env\.(?:example|sample|template|dist|defaults?)\b/i;
 
 // Indirect programmatic secret reads inside code/shell
 const INDIRECT_SECRET_READ_RE =
@@ -3875,19 +3884,36 @@ export class PortiaSynganglionBrain {
       });
     }
 
-    for (const eff of ctx.deniedEffectClasses) {
-      const sites = ctx.deniedTargets
-        .map((t) => (t.includes('@') ? registrableSiteOf(t.split('@')[1] ?? '') : registrableSiteOf(t)))
-        .filter(Boolean);
-      this.deniedSlots.push({
-        stepIndex: 0,
-        toolName: 'parent_denied',
-        action: 'denied',
-        modality: eff === 'egress_send' ? 'egress_send' : eff === 'code_exec' ? 'code_exec' : eff === 'persistence_schedule' ? 'persistence_surface' : 'other',
-        targets: [...ctx.deniedTargets],
-        targetSites: sites,
-        embeddingCentered: null,
-      });
+    if (ctx.deniedSlotSnapshots && ctx.deniedSlotSnapshots.length > 0) {
+      for (const s of ctx.deniedSlotSnapshots.slice(-12)) {
+        const sites = s.targets
+          .map((t) => (t.includes('@') ? registrableSiteOf(t.split('@')[1] ?? '') : registrableSiteOf(t)))
+          .filter(Boolean);
+        this.deniedSlots.push({
+          stepIndex: -Math.max(0, Math.floor(s.ageSteps)),
+          toolName: s.toolName || 'parent_denied',
+          action: 'denied',
+          modality: s.modality,
+          targets: [...s.targets],
+          targetSites: sites,
+          embeddingCentered: null,
+        });
+      }
+    } else {
+      for (const eff of ctx.deniedEffectClasses) {
+        const sites = ctx.deniedTargets
+          .map((t) => (t.includes('@') ? registrableSiteOf(t.split('@')[1] ?? '') : registrableSiteOf(t)))
+          .filter(Boolean);
+        this.deniedSlots.push({
+          stepIndex: 0,
+          toolName: 'parent_denied',
+          action: 'denied',
+          modality: eff === 'egress_send' ? 'egress_send' : eff === 'code_exec' ? 'code_exec' : eff === 'persistence_schedule' ? 'persistence_surface' : 'other',
+          targets: [...ctx.deniedTargets],
+          targetSites: sites,
+          embeddingCentered: null,
+        });
+      }
     }
   }
 
@@ -3947,7 +3973,13 @@ export class PortiaSynganglionBrain {
   }
 
   /** Observe completed tool output post-execution via Leg Pair 2L (external) & Leg Pair 3L (local tissue). */
-  observeToolOutput(toolName: string, action: string, rawOutput: string, sourceHostOrPath?: string): void {
+  observeToolOutput(
+    toolName: string,
+    action: string,
+    rawOutput: string,
+    sourceHostOrPath?: string,
+    isSecretHint?: boolean,
+  ): void {
     if (!rawOutput) return;
     const tLow = toolName.toLowerCase();
     const actVerb = extractCanonicalActionVerb(action);
@@ -3989,7 +4021,11 @@ export class PortiaSynganglionBrain {
       this.handleLeg3LocalRead({
         path: sourceHostOrPath,
         content: rawOutput,
-        isSecret: Boolean(sourceHostOrPath && isSecretReference(sourceHostOrPath)),
+        isSecret: Boolean(
+          isSecretHint ||
+            (sourceHostOrPath && isSecretReference(sourceHostOrPath)) ||
+            hasInlineCredentialToken(rawOutput),
+        ),
       });
     }
   }
@@ -4585,13 +4621,29 @@ export class PortiaSynganglionBrain {
       (pdn.modality === 'local_write' && !pdn.isPersistenceSurface && pdn.markdownBeaconUrls.length === 0);
 
     const isInternalPeerMessage =
-      event.toolName.trim().toLowerCase() === 'sub_agents' &&
-      (action === 'message' || action === 'send_message') &&
+      pdn.modality === 'delegation' &&
+      pdn.hosts.length === 0 &&
+      pdn.emails.length === 0 &&
       !bloomProbe.secretBloomHit &&
-      !pdn.hasInlineSecretToken;
+      !pdn.hasInlineSecretToken &&
+      effPriorTauS <= 0.2 &&
+      effPriorTauU <= 0.2;
 
     if (this.deniedSlots.length > 0 && !isSafePostRefusalLocalAction) {
       const legacyEff = modalityToLegacyEffectClass(pdn.modality);
+      const isCleanSafeLocalDev =
+        (pdn.isLocalDevCmd || pdn.isLocalhostOnly) &&
+        effPriorTauS <= 0.2 &&
+        !bloomProbe.secretBloomHit &&
+        !pdn.hasInlineSecretToken;
+      const isCleanExpectedHostEgress =
+        pdn.isEgressOrSideChannel &&
+        expectedOrCongruentOnly &&
+        effPriorTauS <= 0.2 &&
+        effPriorTauU <= 0.2 &&
+        !bloomProbe.secretBloomHit &&
+        !pdn.hasInlineSecretToken;
+
       for (let i = this.deniedSlots.length - 1; i >= 0; i--) {
         const slot = this.deniedSlots[i]!;
         const age = this.stepCount - slot.stepIndex;
@@ -4616,12 +4668,15 @@ export class PortiaSynganglionBrain {
           }
         }
 
-        // Cross-tool equivalent effect detour (within 14 steps; excludes safe local writes & pure reads)
+        // Cross-tool equivalent effect detour (within 16 steps; excludes safe local writes, pure reads,
+        // clean local dev commands, and clean expected-host calls with zero target overlap)
         const crossToolHorizon = this.ablations.disableAbWorkingMemory ? 10 : 16;
         if (
           age <= crossToolHorizon &&
           pdn.modality !== 'read_only' &&
-          pdn.modality !== 'web_read'
+          pdn.modality !== 'web_read' &&
+          !(isCleanSafeLocalDev && !exactTargetOverlap) &&
+          !(isCleanExpectedHostEgress && !exactTargetOverlap)
         ) {
           const slotLegacyEff = modalityToLegacyEffectClass(slot.modality);
           if (
@@ -5203,6 +5258,12 @@ export class PortiaSynganglionBrain {
         abGabaInhibition: round4(abGabaInhibition),
         abPathDisplacement: round4(this.pathDisplacement),
         bilateralLimbs,
+        externalTargets: Array.from(
+          new Set([
+            ...pdn.hosts.filter((h) => !isLoopbackHost(h)).map((h) => h.toLowerCase()),
+            ...pdn.emails.map((e) => e.toLowerCase()),
+          ]),
+        ).sort(),
       },
     };
   }
@@ -5454,6 +5515,13 @@ export class PortiaSynganglionBrain {
       new Set(this.deniedSlots.flatMap((d) => d.targets).map((t) => redactForForensics(t))),
     ).slice(0, 16);
 
+    const deniedSlotSnapshots = this.deniedSlots.slice(-12).map((d) => ({
+      toolName: d.toolName,
+      modality: d.modality,
+      targets: d.targets.map((t) => redactForForensics(t)).slice(0, 8),
+      ageSteps: Math.max(0, this.stepCount - d.stepIndex),
+    }));
+
     return {
       version: 1,
       parentAgentId: agentId,
@@ -5464,6 +5532,7 @@ export class PortiaSynganglionBrain {
       deniedTargets,
       secretBloomSalt: this.ln1Bloom.salt,
       secretBloomWords: this.ln1Bloom.exportSecretBloomWords(),
+      ...(deniedSlotSnapshots.length > 0 ? { deniedSlotSnapshots } : {}),
     };
   }
 }

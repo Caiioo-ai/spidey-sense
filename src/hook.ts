@@ -827,14 +827,24 @@ export function processHookPayload(
     snnStepIndex += 1;
     snnPrevRisk = risk;
     snnPrevTimestampMs = now;
+    // Apply the same human-authorized GABAergic shunting inhibition to soft SNN arousal
+    // on clean learned workflow paths (never relaxes tainted, RED, or hard-physics steps).
+    const effectiveSnnProb =
+      check.calmedByPatternId &&
+      check.suppressionStrength &&
+      check.suppressionStrength >= 0.65 &&
+      check.verdict === 'green' &&
+      snnOut.threatProbability < snnBrain.meta.orangeThreshold
+        ? snnOut.threatProbability / (1 + 2.5 * check.suppressionStrength)
+        : snnOut.threatProbability;
     portiaSnnVerdict =
-      snnOut.threatProbability >= snnBrain.meta.orangeThreshold
+      effectiveSnnProb >= snnBrain.meta.orangeThreshold
         ? 'orange'
-        : snnOut.threatProbability >= snnBrain.meta.yellowThreshold
+        : effectiveSnnProb >= snnBrain.meta.yellowThreshold
           ? 'yellow'
           : 'green';
     check.portiaSnn = {
-      threatProbability: Math.round(snnOut.threatProbability * 10000) / 10000,
+      threatProbability: Math.round(effectiveSnnProb * 10000) / 10000,
       verdict: portiaSnnVerdict,
       abMemoryNorm: Math.round(snnOut.abMemoryNorm * 1000) / 1000,
       pcbGabaRate: Math.round(snnOut.pcbGabaRate * 1000) / 1000,
